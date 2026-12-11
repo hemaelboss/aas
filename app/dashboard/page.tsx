@@ -38,6 +38,7 @@ import { useRouter } from "next/navigation"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { cn } from "@/lib/utils"
+import { ProductsPrices } from "@/components/products-prices"
 
 type Customer = {
   id: string
@@ -1631,6 +1632,7 @@ export default function DashboardPage() {
                 { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
                 ...(currentAdmin?.role === "super_admin"
                   ? [
+                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
                       { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
                       { id: "admins", label: "المدراء", icon: ShieldCheck },
                     ]
@@ -2356,6 +2358,10 @@ export default function DashboardPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
+              <ProductsPrices accounts={accounts} />
             )}
 
             {/* Accounts Tab */}
@@ -3111,13 +3117,9 @@ export default function DashboardPage() {
                     required
                   />
                   <datalist id="platforms">
-                    <option value="Netflix"></option>
-                    <option value="ChatGPT"></option>
-                    <option value="Spotify"></option>
-                    <option value="YouTube Premium"></option>
-                    <option value="Disney+"></option>
-                    <option value="Shahid"></option>
-                    <option value="Adobe Creative Cloud"></option>
+                    {Array.from(new Set([...accounts.map((account) => account.platform), "Netflix", "ChatGPT", "Spotify", "YouTube Premium", "Disney+", "Shahid", "Adobe Creative Cloud"]))
+                      .filter(Boolean)
+                      .map((platform) => <option key={platform} value={platform} />)}
                   </datalist>
                 </div>
                 <div>
