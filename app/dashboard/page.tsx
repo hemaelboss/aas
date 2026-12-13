@@ -39,6 +39,7 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { cn } from "@/lib/utils"
 import { ProductsPrices } from "@/components/products-prices"
+import { DailyReport } from "@/components/daily-report"
 import { AccountTypeCombobox, collectAccountTypes } from "@/components/account-type-combobox"
 
 type Customer = {
@@ -1641,6 +1642,7 @@ export default function DashboardPage() {
                 { id: "renewals", label: "تجديدات الشهر", icon: RefreshCw },
                 { id: "expired", label: "الاشتراكات المنتهية", icon: XCircle },
                 { id: "accounts", label: "الحسابات", icon: CreditCard },
+                { id: "reports", label: "التقرير اليومي", icon: Calendar },
                 { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
                 ...(currentAdmin?.role === "super_admin"
                   ? [
@@ -2374,6 +2376,15 @@ export default function DashboardPage() {
 
             {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
               <ProductsPrices accounts={accounts} supabase={supabase} onSaved={() => loadData()} />
+            )}
+
+            {activeTab === "reports" && (
+              <DailyReport
+                customers={customers}
+                accounts={accounts}
+                supabase={supabase}
+                showMoney={currentAdmin?.role === "super_admin"}
+              />
             )}
 
             {/* Accounts Tab */}
