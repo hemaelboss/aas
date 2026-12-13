@@ -64,6 +64,8 @@ type Account = {
   subscription_period: "monthly" | "quarterly" | "yearly" | null
   expiry_date: string | null
   price: number | null
+  account_type?: string | null
+  actual_subscription_cost?: number | null
   created_at: string
   updated_at: string
 }
@@ -3147,11 +3149,28 @@ export default function DashboardPage() {
                   />
                 </div>
                 <div>
+                  <Label htmlFor="account_type">نوع الحساب</Label>
+                  <Input
+                    id="account_type"
+                    name="account_type"
+                    value={formData.account_type || ""}
+                    onChange={handleInputChange}
+                    placeholder="اختر أو اكتب نوع الحساب"
+                    list="account-types"
+                  />
+                  <datalist id="account-types">
+                    {Array.from(new Set([...accounts.map((account) => account.account_type), "فردي", "عائلي", "مشترك"]))
+                      .filter((type): type is string => Boolean(type))
+                      .map((type) => <option key={type} value={type} />)}
+                  </datalist>
+                </div>
+                <div>
                   <Label htmlFor="max_slots">عدد الأماكن *</Label>
                   <Input
                     id="max_slots"
                     name="max_slots"
                     type="number"
+                    min="1"
                     value={formData.max_slots || 5}
                     onChange={handleInputChange}
                     required
@@ -3182,16 +3201,33 @@ export default function DashboardPage() {
                   />
                 </div>
                 <div>
-                  <Label htmlFor="price">السعر (ج.م)</Label>
+                  <Label htmlFor="price">سعر البيع (ج.م)</Label>
                   <Input
                     id="price"
                     name="price"
                     type="number"
+                    min="0"
                     step="0.01"
                     value={formData.price || ""}
                     onChange={handleInputChange}
                   />
                 </div>
+                <div>
+                  <Label htmlFor="actual_subscription_cost">تكلفة الاشتراك الفعلية للحساب (ج.م)</Label>
+                  <Input
+                    id="actual_subscription_cost"
+                    name="actual_subscription_cost"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={formData.actual_subscription_cost ?? ""}
+                    onChange={handleInputChange}
+                    placeholder="تكلفة الخطة كاملة"
+                  />
+                </div>
+                <p className="text-sm leading-relaxed text-muted-foreground" role="note">
+                  نوع الحساب والتكلفة ظاهران في النموذج فقط حاليًا؛ لن يُحفَظا حتى تُضاف حقولهما إلى قاعدة البيانات.
+                </p>
               </>
             )}
 
