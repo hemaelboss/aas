@@ -4,7 +4,26 @@ import { useMemo, useRef, useState } from "react"
 import { Plus } from "lucide-react"
 import { Input } from "@/components/ui/input"
 
-export const DEFAULT_ACCOUNT_TYPES = ["خاص", "مشترك"]
+// Always offered in the list, even when no account uses them yet (new ones can still be added)
+export const DEFAULT_ACCOUNT_TYPES = [
+  "ChatGPT خاص",
+  "ChatGPT مشترك",
+  "ChatGPT مشترك 250",
+  "ChatGPT Business Team",
+  "Claude",
+  "Claude Pro",
+  "Claude max",
+  "CapCut",
+  "capcut pro 500k",
+  "capcut pro 1600k",
+  "capcut pro جهاز واحد",
+  "Canva",
+  "Gemini plus",
+  "Gemini pro",
+  "gemini invitation",
+  "Muse AI",
+  "ElevenLabs Creator",
+]
 
 /** Merge default types with the types already used by accounts (unique, trimmed, sorted). */
 export function collectAccountTypes(used: Array<string | null | undefined>, extra: string[] = []) {
