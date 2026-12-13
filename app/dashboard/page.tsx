@@ -497,6 +497,12 @@ export default function DashboardPage() {
           }
         }
       } else if (modalType === "addAccount" || modalType === "editAccount") {
+        const rawActualCost = formData.actual_subscription_cost
+        const actualSubscriptionCost = rawActualCost == null || rawActualCost === "" ? null : Number(rawActualCost)
+        if (actualSubscriptionCost != null && (!Number.isFinite(actualSubscriptionCost) || actualSubscriptionCost < 0)) {
+          throw new Error("تكلفة الاشتراك يجب أن تكون رقمًا موجبًا أو صفرًا")
+        }
+
         const accountData = {
           name: formData.name,
           platform: formData.platform,
@@ -506,6 +512,8 @@ export default function DashboardPage() {
           subscription_period: formData.subscription_period || "monthly",
           expiry_date: formData.expiry_date || null,
           price: formData.price ? Number(formData.price) : 0,
+          account_type: formData.account_type?.trim() || null,
+          actual_subscription_cost: actualSubscriptionCost,
         }
 
         if (modalType === "addAccount") {
@@ -3226,7 +3234,7 @@ export default function DashboardPage() {
                   />
                 </div>
                 <p className="text-sm leading-relaxed text-muted-foreground" role="note">
-                  نوع الحساب والتكلفة ظاهران في النموذج فقط حاليًا؛ لن يُحفَظا حتى تُضاف حقولهما إلى قاعدة البيانات.
+                  لحفظ نوع الحساب والتكلفة، طبّق ترحيل قاعدة البيانات 008_add_account_type_cost.sql أولًا.
                 </p>
               </>
             )}
