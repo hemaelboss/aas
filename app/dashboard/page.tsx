@@ -511,7 +511,12 @@ export default function DashboardPage() {
         } else {
           const { error } = await supabase.from("products").update(payload).eq("id", d.id)
           if (error) throw error
-          if (applyCostToOld) {
+          const original = products.find((p) => p.id === d.id)
+          const costChanged =
+            !original ||
+            subscriptionCostOf(original) !== subscriptionCostOf(payload as any)
+          // Only overwrite accounts' actual cost when this product's subscription cost really changed
+          if (applyCostToOld && costChanged) {
             const { error: accError } = await supabase
               .from("accounts")
               .update({ actual_subscription_cost: subscriptionCostOf(payload as any) })
@@ -675,6 +680,14 @@ export default function DashboardPage() {
           }
         }
       } else if (modalType === "addAccount" || modalType === "editAccount") {
+        // Resolve the typed account type: it must match an existing product, or be empty
+        let resolvedProductId: string | null = formData.product_id || null
+        if (!resolvedProductId && productTypeInput.trim()) {
+          const typed = productTypeInput.trim().toLowerCase()
+          const match = products.find((p) => p.name.trim().toLowerCase() === typed)
+          if (!match) throw new Error("اختر نوع الحساب من القائمة أو اضغط «إضافة نوع جديد»")
+          resolvedProductId = match.id
+        }
         const rawActualCost = formData.actual_subscription_cost
         const actualSubscriptionCost = rawActualCost == null || rawActualCost === "" ? null : Number(rawActualCost)
         if (actualSubscriptionCost != null && (!Number.isFinite(actualSubscriptionCost) || actualSubscriptionCost < 0)) {
@@ -690,7 +703,7 @@ export default function DashboardPage() {
           subscription_period: formData.subscription_period || "monthly",
           expiry_date: formData.expiry_date || null,
           price: formData.price ? Number(formData.price) : 0,
-          product_id: formData.product_id || null,
+          product_id: resolvedProductId,
           actual_subscription_cost: actualSubscriptionCost,
         }
 
@@ -723,7 +736,7 @@ export default function DashboardPage() {
       closeModal()
     } catch (error) {
       console.error("Error saving:", error)
-      alert("حدث خطأ أثناء الحفظ")
+      alert(error instanceof Error && error.message ? error.message : "حدث خطأ أثناء الحفظ")
     }
   }
 
