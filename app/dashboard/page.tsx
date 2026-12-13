@@ -38,6 +38,8 @@ import { useRouter } from "next/navigation"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { cn } from "@/lib/utils"
+import { ProductsPrices } from "@/components/products-prices"
+import { AccountTypeCombobox, collectAccountTypes } from "@/components/account-type-combobox"
 
 type Customer = {
   id: string
@@ -63,27 +65,10 @@ type Account = {
   subscription_period: "monthly" | "quarterly" | "yearly" | null
   expiry_date: string | null
   price: number | null
-  account_type?: string | null // legacy free-text type, superseded by product_id
-  product_id?: string | null
+  account_type?: string | null
   actual_subscription_cost?: number | null
   created_at: string
   updated_at: string
-}
-
-type Product = {
-  id: string
-  name: string
-  product_type: "private" | "shared"
-  sale_price: number
-  account_cost: number
-  seats: number
-  duration_days: number
-  is_active: boolean
-}
-
-const subscriptionCostOf = (p: Pick<Product, "account_cost" | "seats" | "product_type">) => {
-  const seats = p.product_type === "private" ? 1 : Number(p.seats) || 1
-  return seats > 0 ? Number(p.account_cost || 0) / seats : 0
 }
 
 type Admin = {
@@ -136,15 +121,7 @@ export default function DashboardPage() {
 
   const [customers, setCustomers] = useState<Customer[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [products, setProducts] = useState<Product[]>([])
-  const [productsError, setProductsError] = useState<string | null>(null)
-  const [productDrafts, setProductDrafts] = useState<Record<string, Product>>({})
-  const [deletedProductIds, setDeletedProductIds] = useState<string[]>([])
-  const [applyCostToOld, setApplyCostToOld] = useState(false)
-  const [savingProducts, setSavingProducts] = useState(false)
-  const [productSavedMsg, setProductSavedMsg] = useState("")
-  const [productTypeInput, setProductTypeInput] = useState("")
-  const [showProductDropdown, setShowProductDropdown] = useState(false)
+  const [accountTypeExtras, setAccountTypeExtras] = useState<string[]>([])
   const [admins, setAdmins] = useState<Admin[]>([])
   const [currentAdmin, setCurrentAdmin] = useState<Admin | null>(null)
   const [searchTerm, setSearchTerm] = useState("")
@@ -295,7 +272,7 @@ export default function DashboardPage() {
           .order("id", { ascending: true })
           .range(from, to)
 
-      const [customersData, accountsRes, adminsRes, statsData, renewalsData, productsRes] = await Promise.all([
+      const [customersData, accountsRes, adminsRes, statsData, renewalsData] = await Promise.all([
         fetchAllPages<Customer>(customerQuery),
         supabase.from("accounts").select("*").order("created_at", { ascending: false }),
         supabase.from("admins").select("*").order("created_at", { ascending: false }),
@@ -309,19 +286,7 @@ export default function DashboardPage() {
           console.error("Error loading current month renewals:", error)
           return []
         }),
-        supabase.from("products").select("*").order("created_at", { ascending: true }),
       ])
-
-      if (productsRes.error) {
-        console.error("Error loading products:", productsRes.error)
-        setProductsError(productsRes.error.message || "تعذر تحميل المنتجات")
-      } else {
-        setProductsError(null)
-        const list = (productsRes.data ?? []) as Product[]
-        setProducts(list)
-        setProductDrafts({})
-        setDeletedProductIds([])
-      }
 
       if (customersData) {
         setCustomers(customersData)
@@ -389,156 +354,10 @@ export default function DashboardPage() {
       setAccountSearchInput("")
     }
     setShowAccountDropdown(false)
-    setShowProductDropdown(false)
-    setProductTypeInput(
-      (type === "editAccount" || type === "addAccount") && item?.product_id
-        ? products.find((p) => p.id === item.product_id)?.name ?? ""
-        : "",
-    )
     setIsModalOpen(true)
   }
 
-  const createProductFromAccountForm = async (name: string) => {
-    const trimmed = name.trim()
-    if (!trimmed) return
-    const { data, error } = await supabase
-      .from("products")
-      .insert({
-        name: trimmed,
-        product_type: "shared",
-        seats: Number(formData.max_slots) || 1,
-        sale_price: 0,
-        account_cost: 0,
-        duration_days: 30,
-      })
-      .select()
-      .single()
-    if (error) {
-      console.error("Error creating product:", error)
-      alert("تعذر إضافة نوع الحساب. تأكد من تنفيذ ملف scripts/009_products_and_account_types.sql")
-      return
-    }
-    setProducts((prev) => [...prev, data as Product])
-    setFormData((prev: any) => ({ ...prev, product_id: data.id }))
-    setProductTypeInput(data.name)
-    setShowProductDropdown(false)
-  }
-
-  const selectProductForAccount = (product: Product) => {
-    setFormData((prev: any) => ({
-      ...prev,
-      product_id: product.id,
-      actual_subscription_cost:
-        prev.actual_subscription_cost === undefined ||
-        prev.actual_subscription_cost === null ||
-        prev.actual_subscription_cost === ""
-          ? subscriptionCostOf(product)
-          : prev.actual_subscription_cost,
-    }))
-    setProductTypeInput(product.name)
-    setShowProductDropdown(false)
-  }
-
-  // ---- Products & prices tab ----
-  const productRows: Product[] = [
-    ...products.filter((p) => !deletedProductIds.includes(p.id)).map((p) => productDrafts[p.id] ?? p),
-    ...Object.values(productDrafts).filter((p) => p.id.startsWith("new-")),
-  ]
-  const hasProductChanges = Object.keys(productDrafts).length > 0 || deletedProductIds.length > 0
-
-  const updateProductDraft = (row: Product, patch: Partial<Product>) => {
-    setProductSavedMsg("")
-    setProductDrafts((prev) => {
-      const next = { ...row, ...patch }
-      if (next.product_type === "private") next.seats = 1
-      return { ...prev, [row.id]: next }
-    })
-  }
-
-  const addProductRow = () => {
-    setProductSavedMsg("")
-    const id = `new-${Date.now()}`
-    setProductDrafts((prev) => ({
-      ...prev,
-      [id]: { id, name: "", product_type: "shared", sale_price: 0, account_cost: 0, seats: 1, duration_days: 30, is_active: true },
-    }))
-  }
-
-  const removeProductRow = (row: Product) => {
-    setProductSavedMsg("")
-    if (row.id.startsWith("new-")) {
-      setProductDrafts((prev) => {
-        const { [row.id]: _removed, ...rest } = prev
-        return rest
-      })
-    } else if (confirm("هل أنت متأكد من حذف المنتج؟ سيتم فك ارتباطه بالحسابات.")) {
-      setDeletedProductIds((prev) => [...prev, row.id])
-    }
-  }
-
-  const cancelProductChanges = () => {
-    setProductDrafts({})
-    setDeletedProductIds([])
-    setProductSavedMsg("")
-  }
-
-  const saveProducts = async () => {
-    const drafts = Object.values(productDrafts)
-    if (drafts.some((d) => !d.name.trim())) {
-      alert("اسم المنتج مطلوب")
-      return
-    }
-    setSavingProducts(true)
-    try {
-      for (const id of deletedProductIds) {
-        const { error } = await supabase.from("products").delete().eq("id", id)
-        if (error) throw error
-      }
-      for (const d of drafts) {
-        if (deletedProductIds.includes(d.id)) continue
-        const payload = {
-          name: d.name.trim(),
-          product_type: d.product_type,
-          sale_price: Number(d.sale_price) || 0,
-          account_cost: Number(d.account_cost) || 0,
-          seats: d.product_type === "private" ? 1 : Math.max(1, Number(d.seats) || 1),
-          duration_days: Math.max(1, Number(d.duration_days) || 30),
-          is_active: d.is_active,
-        }
-        if (d.id.startsWith("new-")) {
-          const { error } = await supabase.from("products").insert(payload)
-          if (error) throw error
-        } else {
-          const { error } = await supabase.from("products").update(payload).eq("id", d.id)
-          if (error) throw error
-          const original = products.find((p) => p.id === d.id)
-          const costChanged =
-            !original ||
-            subscriptionCostOf(original) !== subscriptionCostOf(payload as any)
-          // Only overwrite accounts' actual cost when this product's subscription cost really changed
-          if (applyCostToOld && costChanged) {
-            const { error: accError } = await supabase
-              .from("accounts")
-              .update({ actual_subscription_cost: subscriptionCostOf(payload as any) })
-              .eq("product_id", d.id)
-            if (accError) throw accError
-          }
-        }
-      }
-      setApplyCostToOld(false)
-      await loadData()
-      setProductSavedMsg("كل الأسعار محفوظة")
-    } catch (error) {
-      console.error("Error saving products:", error)
-      alert("حدث خطأ أثناء حفظ الأسعار")
-    } finally {
-      setSavingProducts(false)
-    }
-  }
-
   const closeModal = () => {
-    setProductTypeInput("")
-    setShowProductDropdown(false)
     setIsModalOpen(false)
     setEditingItem(null)
     setFormData({})
@@ -680,14 +499,6 @@ export default function DashboardPage() {
           }
         }
       } else if (modalType === "addAccount" || modalType === "editAccount") {
-        // Resolve the typed account type: it must match an existing product, or be empty
-        let resolvedProductId: string | null = formData.product_id || null
-        if (!resolvedProductId && productTypeInput.trim()) {
-          const typed = productTypeInput.trim().toLowerCase()
-          const match = products.find((p) => p.name.trim().toLowerCase() === typed)
-          if (!match) throw new Error("اختر نوع الحساب من القائمة أو اضغط «إضافة نوع جديد»")
-          resolvedProductId = match.id
-        }
         const rawActualCost = formData.actual_subscription_cost
         const actualSubscriptionCost = rawActualCost == null || rawActualCost === "" ? null : Number(rawActualCost)
         if (actualSubscriptionCost != null && (!Number.isFinite(actualSubscriptionCost) || actualSubscriptionCost < 0)) {
@@ -703,7 +514,7 @@ export default function DashboardPage() {
           subscription_period: formData.subscription_period || "monthly",
           expiry_date: formData.expiry_date || null,
           price: formData.price ? Number(formData.price) : 0,
-          product_id: resolvedProductId,
+          account_type: formData.account_type?.trim() || null,
           actual_subscription_cost: actualSubscriptionCost,
         }
 
@@ -736,7 +547,7 @@ export default function DashboardPage() {
       closeModal()
     } catch (error) {
       console.error("Error saving:", error)
-      alert(error instanceof Error && error.message ? error.message : "حدث خطأ أثناء الحفظ")
+      alert("حدث خطأ أثناء الحفظ")
     }
   }
 
@@ -1833,7 +1644,7 @@ export default function DashboardPage() {
                 { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
                 ...(currentAdmin?.role === "super_admin"
                   ? [
-                      { id: "products", label: "المنتجات والأسعار", icon: DollarSign },
+                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
                       { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
                       { id: "admins", label: "المدراء", icon: ShieldCheck },
                     ]
@@ -2561,6 +2372,9 @@ export default function DashboardPage() {
               </div>
             )}
 
+            {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
+              <ProductsPrices accounts={accounts} supabase={supabase} onSaved={() => loadData()} />
+            )}
 
             {/* Accounts Tab */}
             {activeTab === "accounts" && (
@@ -2711,13 +2525,13 @@ export default function DashboardPage() {
                           )}
 
                           {/* Account type & actual cost */}
-                          {account.product_id && (
+                          {account.account_type && (
                             <div className="flex items-center justify-between text-sm">
                               <span className="text-gray-600">نوع الحساب:</span>
-                              <span className="font-semibold">{products.find((p) => p.id === account.product_id)?.name ?? "-"}</span>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium">{account.account_type}</span>
                             </div>
                           )}
-                          {account.actual_subscription_cost !== null && account.actual_subscription_cost !== undefined && (
+                          {currentAdmin?.role === "super_admin" && account.actual_subscription_cost != null && (
                             <div className="flex items-center justify-between text-sm">
                               <span className="text-gray-600">تكلفة الاشتراك الفعلية:</span>
                               <span className="font-bold text-rose-600">{Number(account.actual_subscription_cost).toLocaleString()} ج.م</span>
@@ -2791,131 +2605,6 @@ export default function DashboardPage() {
                     </Button>
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* Products & Prices Tab */}
-            {activeTab === "products" && currentAdmin?.role === "super_admin" && (
-              <div className="space-y-4 sm:space-y-6">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                  <h2 className="text-xl sm:text-2xl font-bold text-gray-800">المنتجات والأسعار</h2>
-                  <Button onClick={addProductRow} className="bg-slate-900 hover:bg-slate-800 w-full sm:w-auto">
-                    <Plus className="h-4 w-4 ml-2" />
-                    إضافة منتج
-                  </Button>
-                </div>
-
-                {productsError && (
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                    تعذر تحميل المنتجات: {productsError}. تأكد من تنفيذ ملف scripts/009_products_and_account_types.sql في قاعدة البيانات.
-                  </div>
-                )}
-
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 text-slate-600">
-                        <tr>
-                          {["المنتج", "النوع", "سعر البيع", "تكلفة الحساب", "المقاعد", "المدة (يوم)", "تكلفة الاشتراك", "ربح الاشتراك", "نسبة الربح", "الحالة", ""].map((h) => (
-                            <th key={h} className="px-3 py-3 text-right font-medium whitespace-nowrap">{h}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {productRows.length === 0 && (
-                          <tr>
-                            <td colSpan={11} className="p-8 text-center text-slate-500">لا توجد منتجات بعد</td>
-                          </tr>
-                        )}
-                        {productRows.map((row) => {
-                          const subCost = subscriptionCostOf(row)
-                          const profit = Number(row.sale_price || 0) - subCost
-                          const margin = Number(row.sale_price) > 0 ? (profit / Number(row.sale_price)) * 100 : 0
-                          const numCls = "w-24 rounded-md border bg-white px-2 py-1.5 text-center"
-                          return (
-                            <tr key={row.id} className="border-t border-slate-100">
-                              <td className="px-3 py-2">
-                                <Input
-                                  value={row.name}
-                                  placeholder="اسم المنتج"
-                                  className="min-w-40"
-                                  onChange={(e) => updateProductDraft(row, { name: e.target.value })}
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <select
-                                  value={row.product_type}
-                                  onChange={(e) => updateProductDraft(row, { product_type: e.target.value as Product["product_type"] })}
-                                  className={`rounded-full px-3 py-1.5 text-xs font-medium ${row.product_type === "shared" ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}
-                                >
-                                  <option value="private">خاص</option>
-                                  <option value="shared">مشترك</option>
-                                </select>
-                              </td>
-                              <td className="px-3 py-2">
-                                <input type="number" min={0} step="0.01" className={numCls} value={row.sale_price}
-                                  onChange={(e) => updateProductDraft(row, { sale_price: e.target.value as any })} />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input type="number" min={0} step="0.01" className={numCls} value={row.account_cost}
-                                  onChange={(e) => updateProductDraft(row, { account_cost: e.target.value as any })} />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input type="number" min={1} className={`${numCls} w-20 disabled:bg-slate-100 disabled:text-slate-400`}
-                                  value={row.product_type === "private" ? 1 : row.seats}
-                                  disabled={row.product_type === "private"}
-                                  onChange={(e) => updateProductDraft(row, { seats: e.target.value as any })} />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input type="number" min={1} className={`${numCls} w-20`} value={row.duration_days}
-                                  onChange={(e) => updateProductDraft(row, { duration_days: e.target.value as any })} />
-                              </td>
-                              <td className="px-3 py-2 whitespace-nowrap">{subCost.toLocaleString(undefined, { maximumFractionDigits: 2 })} ج.م</td>
-                              <td className={`px-3 py-2 whitespace-nowrap font-bold ${profit >= 0 ? "text-green-700" : "text-red-600"}`}>
-                                {profit.toLocaleString(undefined, { maximumFractionDigits: 2 })} ج.م
-                              </td>
-                              <td className="px-3 py-2 whitespace-nowrap">{margin.toFixed(1)}%</td>
-                              <td className="px-3 py-2">
-                                <button
-                                  type="button"
-                                  onClick={() => updateProductDraft(row, { is_active: !row.is_active })}
-                                  className={`rounded-full px-3 py-1 text-xs font-medium ${row.is_active ? "bg-green-100 text-green-700" : "bg-slate-200 text-slate-600"}`}
-                                >
-                                  {row.is_active ? "نشط" : "متوقف"}
-                                </button>
-                              </td>
-                              <td className="px-3 py-2">
-                                <Button size="sm" variant="ghost" className="hover:text-red-600" onClick={() => removeProductRow(row)}>
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="flex flex-col gap-3 border-t border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex gap-2">
-                      <Button onClick={saveProducts} disabled={!hasProductChanges || savingProducts} className="bg-emerald-700 hover:bg-emerald-800">
-                        {savingProducts ? "جارٍ الحفظ..." : "حفظ الأسعار"}
-                      </Button>
-                      <Button variant="outline" onClick={cancelProductChanges} disabled={!hasProductChanges || savingProducts}>
-                        إلغاء التعديلات
-                      </Button>
-                    </div>
-                    <div className="text-sm">
-                      <p className="font-medium text-slate-800">
-                        {hasProductChanges ? "توجد تعديلات غير محفوظة" : productSavedMsg || "كل الأسعار محفوظة"}
-                      </p>
-                      <label className="mt-1 flex items-center gap-2 text-slate-600">
-                        <input type="checkbox" checked={applyCostToOld} onChange={(e) => setApplyCostToOld(e.target.checked)} />
-                        طبّق التكلفة الجديدة على الحسابات القديمة كمان (تحديث تكلفة الاشتراك الفعلية)
-                      </label>
-                    </div>
-                  </div>
-                </div>
               </div>
             )}
 
@@ -3464,58 +3153,6 @@ export default function DashboardPage() {
                   <Input id="name" name="name" value={formData.name || ""} onChange={handleInputChange} required />
                 </div>
                 <div>
-                  <Label htmlFor="product_type_search">نوع الحساب</Label>
-                  <div className="relative">
-                    <Input
-                      id="product_type_search"
-                      type="text"
-                      autoComplete="off"
-                      placeholder="ابحث عن نوع الحساب أو أضف نوعًا جديدًا..."
-                      value={productTypeInput}
-                      onChange={(event) => {
-                        setProductTypeInput(event.target.value)
-                        setShowProductDropdown(true)
-                        if (formData.product_id) setFormData((prev: any) => ({ ...prev, product_id: null }))
-                      }}
-                      onFocus={() => setShowProductDropdown(true)}
-                    />
-                    {showProductDropdown && (() => {
-                      const q = productTypeInput.trim().toLowerCase()
-                      const matches = products.filter((p) => p.name.toLowerCase().includes(q))
-                      const exact = products.some((p) => p.name.trim().toLowerCase() === q)
-                      return (
-                        <div className="absolute top-full left-0 right-0 z-50 mt-1 max-h-64 overflow-y-auto rounded-md border bg-background shadow-lg">
-                          {matches.map((product) => (
-                            <button
-                              key={product.id}
-                              type="button"
-                              onClick={() => selectProductForAccount(product)}
-                              className="block w-full border-b p-3 text-right transition-colors hover:bg-muted"
-                            >
-                              <span className="block text-sm font-medium">{product.name}</span>
-                              <span className="block text-xs text-muted-foreground">
-                                {product.product_type === "private" ? "خاص" : "مشترك"} • {product.seats} مقعد
-                              </span>
-                            </button>
-                          ))}
-                          {q && !exact && (
-                            <button
-                              type="button"
-                              onClick={() => createProductFromAccountForm(productTypeInput)}
-                              className="block w-full p-3 text-right text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-50"
-                            >
-                              + إضافة نوع جديد «{productTypeInput.trim()}»
-                            </button>
-                          )}
-                          {matches.length === 0 && !q && (
-                            <div className="p-3 text-center text-sm text-muted-foreground">لا توجد أنواع بعد، اكتب اسمًا لإضافة نوع</div>
-                          )}
-                        </div>
-                      )
-                    })()}
-                  </div>
-                </div>
-                <div>
                   <Label htmlFor="email">البريد الإلكتروني</Label>
                   <Input
                     id="email"
@@ -3533,6 +3170,16 @@ export default function DashboardPage() {
                     type="password"
                     value={formData.password || ""}
                     onChange={handleInputChange}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="account_type">نوع الحساب</Label>
+                  <AccountTypeCombobox
+                    id="account_type"
+                    value={formData.account_type || ""}
+                    options={collectAccountTypes(accounts.map((account) => account.account_type), accountTypeExtras)}
+                    onChange={(value) => setFormData((prev: any) => ({ ...prev, account_type: value }))}
+                    onAddOption={(value) => setAccountTypeExtras((prev) => [...prev, value])}
                   />
                 </div>
                 <div>
@@ -3584,7 +3231,7 @@ export default function DashboardPage() {
                   />
                 </div>
                 <div>
-                  <Label htmlFor="actual_subscription_cost">تكلفة الاشتراك الفعلية (ج.م)</Label>
+                  <Label htmlFor="actual_subscription_cost">تكلفة الاشتراك الفعلية للحساب (ج.م)</Label>
                   <Input
                     id="actual_subscription_cost"
                     name="actual_subscription_cost"
@@ -3593,7 +3240,7 @@ export default function DashboardPage() {
                     step="0.01"
                     value={formData.actual_subscription_cost ?? ""}
                     onChange={handleInputChange}
-                    placeholder="تكلفة الاشتراك الواحد"
+                    placeholder="تكلفة الحساب كاملة (تُقسم على عدد الأماكن)"
                   />
                 </div>
               </>
