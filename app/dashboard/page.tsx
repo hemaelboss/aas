@@ -2452,7 +2452,7 @@ export default function DashboardPage() {
             )}
 
             {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
-              <ProductsPrices accounts={accounts} supabase={supabase} onSaved={() => refreshAccounts()} />
+              <ProductsPrices accounts={accounts} customers={customers} supabase={supabase} onSaved={() => refreshAccounts()} />
             )}
 
             {activeTab === "reports" && (
