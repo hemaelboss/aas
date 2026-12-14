@@ -145,6 +145,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
   }
 
   const save = async () => {
+    const snapshot = drafts
     const updates: Array<{ id: string; values: Record<string, unknown> }> = []
     for (const id of dirtyIds) {
       const account = accounts.find((a) => a.id === id)!
@@ -184,12 +185,21 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
         )
         failed.push(...results.filter((id): id is string => id !== null))
       }
+      // Drop only drafts that were saved AND were not edited again while saving
+      const saved = new Set(updates.map((u) => u.id).filter((id) => !failed.includes(id)))
+      const sameAsSnapshot = (id: string, draft: Draft) => {
+        const before = snapshot[id]
+        return before != null && (Object.keys(before) as Array<keyof Draft>).every((key) => before[key] === draft[key])
+      }
+      setDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([id, draft]) => !(saved.has(id) && sameAsSnapshot(id, draft)))))
       if (failed.length > 0) {
-        // Keep only the drafts that failed so the user can retry them
-        setDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => failed.includes(id))))
-        setMessage({ kind: "error", text: `تعذّر حفظ ${failed.length} من ${updates.length} حساب. حاول مرة أخرى.` })
+        const names = failed.map((id) => accounts.find((a) => a.id === id)?.name ?? id)
+        const shownNames = names.slice(0, 5).join("، ") + (names.length > 5 ? ` و${names.length - 5} أخرى` : "")
+        setMessage({
+          kind: "error",
+          text: `تم حفظ ${saved.size} وتعذّر حفظ ${failed.length} من ${updates.length} حساب: ${shownNames}. التعديلات الفاشلة ما زالت ظاهرة، أعد المحاولة.`,
+        })
       } else {
-        setDrafts({})
         setMessage({ kind: "ok", text: `تم حفظ ${updates.length} حساب` })
       }
       await onSaved()
@@ -210,7 +220,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
         <h2 id="products-prices-heading" className="text-xl font-bold sm:text-2xl">المنتجات والأسعار</h2>
         <p className="text-sm text-muted-foreground">
           مقسّمة حسب نوع الحساب. اضغط على النوع لعرض حساباته. تكلفة الاشتراك = تكلفة الحساب ÷ المقاعد، وربح الاشتراك = سعر البيع − تكلفة الاشتراك.
-          في صف النوع تُعرض المتوسطات، والمقاعد = المشتركون الفعليون ÷ السعة.
+          في صف النوع تُعرض المتوسطات (موزونة بعدد المقاعد، وتكلفة الحساب متوسط بسيط)، والمقاعد = المشتركون الفعليون ÷ السعة.
         </p>
       </div>
 
@@ -240,6 +250,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
         <span className="text-sm text-muted-foreground">{groups.length} نوع · {totalAccounts} حساب</span>
       </div>
 
+      <fieldset disabled={saving} className="min-w-0 border-0 p-0">
       <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
@@ -258,20 +269,28 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
               })
               const usedTotal = rows.reduce((sum, row) => sum + row.used, 0)
               const capacityTotal = rows.reduce((sum, row) => sum + (Number.isFinite(row.seats) ? row.seats : 0), 0)
-              const withProfit = rows.filter((row) => row.metrics.profit != null)
-              const avgPrice = average(rows.map((row) => row.metrics.price).filter((v): v is number => v != null))
-              const avgCost = average(rows.map((row) => row.metrics.cost).filter((v): v is number => v != null))
-              const avgSub = average(rows.map((row) => row.metrics.perSubscription).filter((v): v is number => v != null))
-              const avgProfit = average(withProfit.map((row) => row.metrics.profit as number))
+              // Weighted by seats: every subscription counts the same, whatever the account size
+              const validSeats = (row: (typeof rows)[number]) => (Number.isFinite(row.seats) && row.seats > 0 ? row.seats : 0)
+              const priced = rows.filter((row) => row.metrics.price != null && validSeats(row) > 0)
+              const costed = rows.filter((row) => row.metrics.cost != null && validSeats(row) > 0)
+              const both = costed.filter((row) => row.metrics.price != null)
+              const sum = (list2: typeof rows, f: (row: (typeof rows)[number]) => number) => list2.reduce((t, row) => t + f(row), 0)
+              const seatsOf = (list2: typeof rows) => sum(list2, validSeats)
+              const avgPrice = priced.length ? sum(priced, (r) => (r.metrics.price as number) * validSeats(r)) / seatsOf(priced) : null
+              const avgCost = average(costed.map((row) => row.metrics.cost as number)) // average account cost
+              const avgSub = costed.length ? sum(costed, (r) => r.metrics.cost as number) / seatsOf(costed) : null
+              const avgProfit = both.length ? sum(both, (r) => (r.metrics.profit as number) * validSeats(r)) / seatsOf(both) : null
               const avgMargin = (() => {
-                const p = average(withProfit.map((row) => row.metrics.price as number))
-                return avgProfit != null && p != null && p > 0 ? (avgProfit / p) * 100 : null
+                const revenue = sum(both, (r) => (r.metrics.price as number) * validSeats(r))
+                return avgProfit != null && revenue > 0 ? (avgProfit * seatsOf(both) / revenue) * 100 : null
               })()
               const durations = list.map((a) => (a.subscription_period ? periodDays[a.subscription_period] : null)).filter((v): v is number => v != null)
               const commonDuration = durations.length
                 ? Number(Object.entries(durations.reduce<Record<string, number>>((acc, d) => ({ ...acc, [d]: (acc[d] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0][0])
                 : null
               const expiredCount = list.filter(isExpired).length
+              const undefinedCount = list.filter((a) => !a.expiry_date).length
+              const activeCount = list.length - expiredCount - undefinedCount
               const isOpen = searching || open.has(type)
               const shown = visible[type] ?? ROWS_STEP
 
@@ -293,8 +312,9 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
                     <TableCell className={`whitespace-nowrap font-bold ${avgProfit == null ? "" : avgProfit >= 0 ? "text-green-700" : "text-red-600"}`}>{money(avgProfit)}</TableCell>
                     <TableCell className="whitespace-nowrap">{percent(avgMargin)}</TableCell>
                     <TableCell className="whitespace-nowrap text-xs">
-                      <span className="rounded-full bg-green-100 px-2 py-0.5 text-green-700">{list.length - expiredCount} نشط</span>
+                      <span className="rounded-full bg-green-100 px-2 py-0.5 text-green-700">{activeCount} نشط</span>
                       {expiredCount > 0 && <span className="mr-1 rounded-full bg-red-100 px-2 py-0.5 text-red-700">{expiredCount} منتهي</span>}
+                      {undefinedCount > 0 && <span className="mr-1 rounded-full bg-slate-200 px-2 py-0.5 text-slate-700">{undefinedCount} غير محدد</span>}
                     </TableCell>
                   </TableRow>
 
@@ -366,6 +386,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
           </TableBody>
         </Table>
       </div>
+      </fieldset>
 
       <div className="sticky bottom-0 flex flex-col gap-3 rounded-lg border bg-background p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div className="flex gap-2">
