@@ -2,7 +2,7 @@
 
 import type React from "react"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { createBrowserClient } from "@/lib/supabase/client"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -143,6 +143,10 @@ export default function DashboardPage() {
   const [monthlyStats, setMonthlyStats] = useState<any[]>([])
   const [monthlyRevenue, setMonthlyRevenue] = useState(0)
   const [loading, setLoading] = useState(true)
+  // Only the first load blocks the page; later refreshes update data in place so the open tab and forms stay
+  const hasLoadedRef = useRef(false)
+  // Subscriptions already sent to auto-expire in this session, so a no-op update can never loop
+  const expireAttemptedRef = useRef<Set<string>>(new Set())
   const [showExportModal, setShowExportModal] = useState(false)
   const [accountSearchInput, setAccountSearchInput] = useState("")
   const [showAccountDropdown, setShowAccountDropdown] = useState(false)
@@ -158,7 +162,6 @@ export default function DashboardPage() {
   const [accountPage, setAccountPage] = useState(1)
   const pageSize = 10
 
-  const [expiringCustomers, setExpiringCustomers] = useState<Customer[]>([])
   const [monthlyRenewals, setMonthlyRenewals] = useState<any[]>([])
   
   // Time filters for each tab
@@ -224,8 +227,12 @@ export default function DashboardPage() {
 
   const autoExpireSubscriptions = async () => {
     const today = new Date().toISOString().split("T")[0]
-    const expiredCustomers = customers.filter((customer) => customer.status === "active" && customer.end_date < today)
+    const expiredCustomers = customers.filter(
+      (customer) =>
+        customer.status === "active" && customer.end_date < today && !expireAttemptedRef.current.has(customer.id),
+    )
     const expiredIds = expiredCustomers.map((customer) => customer.id)
+    expiredIds.forEach((id) => expireAttemptedRef.current.add(id))
     const batchSize = 100
     const concurrentBatches = 4
     const batches = Array.from({ length: Math.ceil(expiredIds.length / batchSize) }, (_, index) =>
@@ -241,20 +248,93 @@ export default function DashboardPage() {
       const failedUpdate = results.find((result: any) => result.error)
       if (failedUpdate?.error) {
         console.error("Error expiring subscriptions:", failedUpdate.error)
+        expiredIds.forEach((id) => expireAttemptedRef.current.delete(id))
         return
       }
     }
 
     if (expiredIds.length > 0) {
-      await loadData()
+      await afterWrite(() => refreshCustomers(expiredIds))
     }
+  }
+
+  const fetchMonthlyRenewals = async (adminRole?: Admin["role"]) => {
+    const currentMonth = new Date().toISOString().slice(0, 7)
+    const canViewRevenue = (adminRole ?? currentAdmin?.role) === "super_admin"
+    const renewalColumns = canViewRevenue
+      ? "id,customer_id,account_id,old_end_date,new_end_date,price,created_at,customers(name),accounts(name)"
+      : "id,customer_id,account_id,old_end_date,new_end_date,created_at,customers(name),accounts(name)"
+    const renewalsData = await fetchAllPages<any>((from, to, includeCount) =>
+      supabase
+        .from("renewals")
+        .select(renewalColumns, includeCount ? { count: "exact" } : undefined)
+        .gte("created_at", `${currentMonth}-01`)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to),
+    )
+    const latestRenewalByCustomer = new Map<string, any>()
+    for (const renewal of renewalsData) {
+      if (!latestRenewalByCustomer.has(renewal.customer_id)) {
+        latestRenewalByCustomer.set(renewal.customer_id, renewal)
+      }
+    }
+    setMonthlyRenewals(Array.from(latestRenewalByCustomer.values()))
+  }
+
+  const refreshStats = async () => {
+    const currentMonth = new Date().toISOString().slice(0, 7)
+    const statsData = await fetch("/api/stats/monthly")
+      .then((response) => response.json())
+      .catch((error) => {
+        console.error("Error loading monthly statistics:", error)
+        return null
+      })
+    if (statsData?.data) {
+      setMonthlyStats(statsData.data)
+      const currentMonthStats = statsData.data.find((stat: any) => stat.month === currentMonth)
+      setMonthlyRevenue(currentMonthStats?.revenue || 0)
+    }
+  }
+
+  const refreshAccounts = async () => {
+    const { data, error } = await supabase.from("accounts").select("*").order("created_at", { ascending: false })
+    if (error) throw error
+    setAccounts(data ?? [])
+  }
+
+  /** Run a refresh after a successful write; if it fails, reload everything instead of reporting a failed save. */
+  const afterWrite = async (refresh: () => Promise<unknown>) => {
+    try {
+      await refresh()
+    } catch (error) {
+      console.error("Refresh after save failed, reloading everything:", error)
+      void loadData()
+    }
+  }
+
+  /** Re-read only the given customers and merge them in; removed ids are dropped. */
+  const refreshCustomers = async (ids: string[], removedIds: string[] = []) => {
+    const rows: Customer[] = []
+    for (let index = 0; index < ids.length; index += 200) {
+      const { data, error } = await supabase
+        .from("customers")
+        .select(CUSTOMER_COLUMNS)
+        .in("id", ids.slice(index, index + 200))
+      if (error) throw error
+      rows.push(...((data ?? []) as Customer[]))
+    }
+    setCustomers((prev) => {
+      const byId = new Map(prev.map((customer) => [customer.id, customer]))
+      removedIds.forEach((id) => byId.delete(id))
+      rows.forEach((row) => byId.set(row.id, row))
+      return Array.from(byId.values()).sort((a, b) => b.created_at.localeCompare(a.created_at))
+    })
   }
 
   const loadData = async (adminRole?: Admin["role"]) => {
     try {
-      setLoading(true)
-      const canViewRevenue = (adminRole ?? currentAdmin?.role) === "super_admin"
-      const currentMonth = new Date().toISOString().slice(0, 7)
+      if (!hasLoadedRef.current) setLoading(true)
       const customerQuery = (from: number, to: number, includeCount: boolean) =>
         supabase
           .from("customers")
@@ -262,69 +342,42 @@ export default function DashboardPage() {
           .order("created_at", { ascending: false })
           .order("id", { ascending: true })
           .range(from, to)
-      const renewalColumns = canViewRevenue
-        ? "id,customer_id,account_id,old_end_date,new_end_date,price,created_at,customers(name),accounts(name)"
-        : "id,customer_id,account_id,old_end_date,new_end_date,created_at,customers(name),accounts(name)"
-      const renewalQuery = (from: number, to: number, includeCount: boolean) =>
-        supabase
-          .from("renewals")
-          .select(renewalColumns, includeCount ? { count: "exact" } : undefined)
-          .gte("created_at", `${currentMonth}-01`)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: true })
-          .range(from, to)
 
-      const [customersData, accountsRes, adminsRes, statsData, renewalsData] = await Promise.all([
+      const [customersData, accountsRes, adminsRes] = await Promise.all([
         fetchAllPages<Customer>(customerQuery),
         supabase.from("accounts").select("*").order("created_at", { ascending: false }),
         supabase.from("admins").select("*").order("created_at", { ascending: false }),
-        fetch("/api/stats/monthly")
-          .then((response) => response.json())
-          .catch((error) => {
-            console.error("Error loading monthly statistics:", error)
-            return null
-          }),
-        fetchAllPages<any>(renewalQuery).catch((error) => {
-          console.error("Error loading current month renewals:", error)
-          return []
-        }),
       ])
 
-      if (customersData) {
-        setCustomers(customersData)
-        const today = new Date()
-        const sevenDaysLater = new Date()
-        sevenDaysLater.setDate(today.getDate() + 7)
-
-        const expiring = customersData.filter((customer) => {
-          if (customer.status !== "active") return false
-          const endDate = new Date(customer.end_date)
-          return endDate >= today && endDate <= sevenDaysLater
-        })
-        setExpiringCustomers(expiring)
-      }
+      if (customersData) setCustomers(customersData)
       if (accountsRes.data) setAccounts(accountsRes.data)
       if (adminsRes.data) setAdmins(adminsRes.data)
 
-      if (statsData?.data) {
-        setMonthlyStats(statsData.data)
-        const currentMonthStats = statsData.data.find((stat: any) => stat.month === currentMonth)
-        setMonthlyRevenue(currentMonthStats?.revenue || 0)
-      }
-
-      const latestRenewalByCustomer = new Map<string, any>()
-      for (const renewal of renewalsData) {
-        if (!latestRenewalByCustomer.has(renewal.customer_id)) {
-          latestRenewalByCustomer.set(renewal.customer_id, renewal)
-        }
-      }
-      setMonthlyRenewals(Array.from(latestRenewalByCustomer.values()))
+      await Promise.all([
+        fetchMonthlyRenewals(adminRole).catch((error) => {
+          console.error("Error loading current month renewals:", error)
+        }),
+        refreshStats(),
+      ])
     } catch (error) {
       console.error("Error loading data:", error)
     } finally {
+      hasLoadedRef.current = true
       setLoading(false)
     }
   }
+
+  // Expiring in the next 7 days, derived from the customers list (kept up to date by refreshCustomers)
+  const expiringCustomers = useMemo(() => {
+    const today = new Date()
+    const sevenDaysLater = new Date()
+    sevenDaysLater.setDate(today.getDate() + 7)
+    return customers.filter((customer) => {
+      if (customer.status !== "active") return false
+      const endDate = new Date(customer.end_date)
+      return endDate >= today && endDate <= sevenDaysLater
+    })
+  }, [customers])
 
   const handleLogout = async () => {
     await supabase.auth.signOut()
@@ -420,6 +473,9 @@ export default function DashboardPage() {
             }),
           })
         }
+
+        await afterWrite(() => refreshCustomers([newCustomer.id]))
+        void refreshStats()
       } else if (modalType === "renewCustomer") {
         const customer = editingItem
         const renewalStart = formData.renewal_start_date || customer.end_date
@@ -454,6 +510,10 @@ export default function DashboardPage() {
           price: renewalPrice,
         })
         if (renewalError) throw renewalError
+
+        await afterWrite(() => refreshCustomers([customer.id]))
+        await fetchMonthlyRenewals().catch((error) => console.error("Error refreshing renewals:", error))
+        void refreshStats()
       } else if (modalType === "editCustomer") {
         // Check if end_date changed (renewal via edit)
         const oldEndDate = editingItem.end_date
@@ -500,6 +560,10 @@ export default function DashboardPage() {
             if (renewalError) console.error("Renewal tracking error:", renewalError)
           }
         }
+
+        await afterWrite(() => refreshCustomers([editingItem.id]))
+        await fetchMonthlyRenewals().catch((error) => console.error("Error refreshing renewals:", error))
+        void refreshStats()
       } else if (modalType === "addAccount" || modalType === "editAccount") {
         const rawActualCost = formData.actual_subscription_cost
         const actualSubscriptionCost = rawActualCost == null || rawActualCost === "" ? null : Number(rawActualCost)
@@ -527,6 +591,7 @@ export default function DashboardPage() {
           const { error } = await supabase.from("accounts").update(accountData).eq("id", editingItem.id)
           if (error) throw error
         }
+        await afterWrite(() => refreshAccounts())
       } else if (modalType === "addAdmin") {
         // Create admin via API
         const response = await fetch("/api/admins/create", {
@@ -543,9 +608,9 @@ export default function DashboardPage() {
         if (!response.ok) {
           throw new Error("Failed to create admin")
         }
+        await loadData()
       }
 
-      await loadData()
       closeModal()
     } catch (error) {
       console.error("Error saving:", error)
@@ -596,7 +661,9 @@ export default function DashboardPage() {
         })
       }
 
-      await loadData()
+      await afterWrite(() => refreshCustomers([customerId]))
+      await fetchMonthlyRenewals().catch((error) => console.error("Error refreshing renewals:", error))
+      void refreshStats()
       alert("تم التجديد بنجاح")
     } catch (error) {
       console.error("Error renewing:", error)
@@ -617,13 +684,21 @@ export default function DashboardPage() {
         })
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || "فشل حذف المدير")
+        await loadData()
       } else {
         const table = type === "customer" ? "customers" : "accounts"
         const { error } = await supabase.from(table).delete().eq("id", id)
         if (error) throw error
+        if (type === "customer") {
+          // Remove the row locally; renewals of that customer are refreshed below
+          setCustomers((prev) => prev.filter((customer) => customer.id !== id))
+          await fetchMonthlyRenewals().catch((error) => console.error("Error refreshing renewals:", error))
+          void refreshStats()
+        } else {
+          // Deleting an account can cascade to its customers, so re-read everything (in the background)
+          await loadData()
+        }
       }
-
-      await loadData()
     } catch (error) {
       console.error("Error deleting:", error)
       alert("حدث خطأ أثناء الحذف")
@@ -2377,7 +2452,7 @@ export default function DashboardPage() {
             )}
 
             {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
-              <ProductsPrices accounts={accounts} supabase={supabase} onSaved={() => loadData()} />
+              <ProductsPrices accounts={accounts} supabase={supabase} onSaved={() => refreshAccounts()} />
             )}
 
             {activeTab === "reports" && (
