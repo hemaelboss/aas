@@ -2521,12 +2521,18 @@ export default function DashboardPage() {
                     const availableSlots = account.max_slots - accountCustomers.length
                     const daysRemaining = account.expiry_date ? getDaysRemaining(account.expiry_date) : null
                     const isExpiringSoon = daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 7
+                    const isAccountExpired = daysRemaining !== null && daysRemaining < 0
+                    const overCapacity = Math.max(0, accountCustomers.length - account.max_slots)
 
                     return (
                       <Card
                         key={account.id}
                         className={`hover:shadow-xl transition-shadow cursor-pointer ${
-                          isExpiringSoon ? "border-2 border-orange-400 bg-orange-50" : ""
+                          isAccountExpired
+                            ? "border-2 border-red-400 bg-red-50"
+                            : isExpiringSoon
+                              ? "border-2 border-orange-400 bg-orange-50"
+                              : ""
                         }`}
                         onClick={() => {
                           if (availableSlots > 0) {
@@ -2537,7 +2543,12 @@ export default function DashboardPage() {
                         <CardHeader className="pb-3">
                           <div className="flex justify-between items-start">
                             <div className="flex-1">
-                              <CardTitle className="text-base sm:text-lg mb-1">{account.platform}</CardTitle>
+                              <CardTitle className="text-base sm:text-lg mb-1 flex items-center gap-2">
+                                {account.platform}
+                                {isAccountExpired && (
+                                  <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-medium text-white">منتهي</span>
+                                )}
+                              </CardTitle>
                               <p className="text-xs sm:text-sm text-gray-600">{account.name}</p>
                             </div>
                             <div className="flex gap-1">
@@ -2569,10 +2580,15 @@ export default function DashboardPage() {
                           {/* Slots */}
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-gray-600">الأماكن المتاحة:</span>
-                            <span className={`font-bold ${availableSlots === 0 ? "text-red-600" : "text-green-600"}`}>
-                              {availableSlots} / {account.max_slots}
+                            <span className={`font-bold ${availableSlots <= 0 ? "text-red-600" : "text-green-600"}`}>
+                              {Math.max(0, availableSlots)} / {account.max_slots}
                             </span>
                           </div>
+                          {overCapacity > 0 && (
+                            <p className="rounded bg-red-100 px-2 py-1 text-xs font-medium text-red-700">
+                              ⚠ عدد المشتركين النشطين ({accountCustomers.length}) أكبر من سعة الحساب ({account.max_slots}) بـ {overCapacity}
+                            </p>
+                          )}
 
                           {/* Subscribers List */}
                           {accountCustomers.length > 0 && (
@@ -2581,12 +2597,20 @@ export default function DashboardPage() {
                               <div className="space-y-1">
                                 {accountCustomers.map((customer) => {
                                   const days = getDaysRemaining(customer.end_date)
+                                  const outlivesAccount = Boolean(
+                                    account.expiry_date && customer.end_date && customer.end_date.slice(0, 10) > account.expiry_date.slice(0, 10),
+                                  )
                                   return (
                                     <div
                                       key={customer.id}
                                       className="flex justify-between items-center text-xs bg-white p-2 rounded"
                                     >
-                                      <span className="font-medium">{customer.name}</span>
+                                      <span className="font-medium">
+                                        {customer.name}
+                                        {outlivesAccount && (
+                                          <span className="mr-1 text-red-600" title="اشتراكه ينتهي بعد انتهاء الحساب نفسه">⚠</span>
+                                        )}
+                                      </span>
                                       <span
                                         className={`px-2 py-0.5 rounded ${
                                           days <= 3
@@ -2614,8 +2638,8 @@ export default function DashboardPage() {
                                   {formatDate(account.expiry_date)}
                                 </p>
                                 {daysRemaining !== null && (
-                                  <p className={`text-xs ${isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
-                                    متبقي {daysRemaining} يوم
+                                  <p className={`text-xs ${isAccountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
+                                    {isAccountExpired ? `منتهي منذ ${Math.abs(daysRemaining)} يوم` : `متبقي ${daysRemaining} يوم`}
                                   </p>
                                 )}
                               </div>
