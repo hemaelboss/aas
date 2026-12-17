@@ -22,8 +22,6 @@ import {
   DollarSign,
   TrendingUp,
   AlertCircle,
-  Menu,
-  X,
   MessageCircle,
   Calendar,
   Clock,
@@ -40,17 +38,9 @@ import { useRouter } from "next/navigation"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { cn } from "@/lib/utils"
-import dynamic from "next/dynamic"
-
-const TabLoading = () => (
-  <div className="flex h-40 items-center justify-center">
-    <div className="size-7 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700" />
-  </div>
-)
-// Heavy tabs are loaded only when opened, so the dashboard starts faster
-const ProductsPrices = dynamic(() => import("@/components/products-prices").then((m) => m.ProductsPrices), { ssr: false, loading: TabLoading })
-const DailyReport = dynamic(() => import("@/components/daily-report").then((m) => m.DailyReport), { ssr: false, loading: TabLoading })
-const CustomerProfile = dynamic(() => import("@/components/customer-profile").then((m) => m.CustomerProfile), { ssr: false, loading: TabLoading })
+import { ProductsPrices } from "@/components/products-prices"
+import { DailyReport } from "@/components/daily-report"
+import { CustomerProfile } from "@/components/customer-profile"
 import { AccountTypeCombobox, collectAccountTypes } from "@/components/account-type-combobox"
 
 type Customer = {
@@ -144,7 +134,6 @@ export default function DashboardPage() {
   const [accountSearchTerm, setAccountSearchTerm] = useState<string>("")
   const [showExpiringOnly, setShowExpiringOnly] = useState(false)
   const [activeTab, setActiveTab] = useState("overview")
-  const [sidebarOpen, setSidebarOpen] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -1375,73 +1364,22 @@ export default function DashboardPage() {
       ]
     : []
 
-  const navItems = [
-
-                { id: "overview", label: "نظرة عامة", icon: Users },
-                { id: "customers", label: "المشتركين", icon: UserPlus },
-                { id: "renewals", label: "تجديدات الشهر", icon: RefreshCw },
-                { id: "expired", label: "الاشتراكات المنتهية", icon: XCircle },
-                { id: "accounts", label: "الحسابات", icon: CreditCard },
-                { id: "reports", label: "التقرير اليومي", icon: Calendar },
-                { id: "customerProfile", label: "ملف العميل", icon: Users },
-                { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
-                ...(currentAdmin?.role === "super_admin"
-                  ? [
-                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
-                      { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
-                      { id: "admins", label: "المدراء", icon: ShieldCheck },
-                    ]
-                  : []),
-  ]
-
-  const SidebarNav = (
-    <nav aria-label="التنقل الرئيسي" className="flex flex-col gap-1 p-3">
-      {navItems.map((tab) => (
-        <button
-          key={tab.id}
-          onClick={() => {
-            setActiveTab(tab.id)
-            setSidebarOpen(false)
-          }}
-          className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-            activeTab === tab.id ? "bg-emerald-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          }`}
-        >
-          <tab.icon className="h-4 w-4 shrink-0" />
-          {tab.label}
-        </button>
-      ))}
-      {currentAdmin?.role === "super_admin" && (
-        <Button
-          size="sm"
-          variant="outline"
-          className="mt-3 flex items-center justify-start gap-2 border-green-200 bg-transparent text-green-700 hover:bg-green-50"
-          onClick={() => {
-            handleOpenExportModal()
-            setSidebarOpen(false)
-          }}
-        >
-          <FileDown className="h-4 w-4" />
-          تنزيل بيانات متقدمة
-        </Button>
-      )}
-    </nav>
-  )
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="text-center">
+          <div className="mx-auto size-10 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700"></div>
+          <p className="mt-4 text-gray-600">جاري التحميل...</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-screen bg-[#f5f7f8] text-slate-900" dir="rtl">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 shadow-sm shadow-slate-900/[0.02] backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
-            <Button
-              variant="outline"
-              size="icon"
-              className="shrink-0 rounded-xl border-slate-200 lg:hidden"
-              aria-label="فتح القائمة"
-              onClick={() => setSidebarOpen(true)}
-            >
-              <Menu className="size-5" />
-            </Button>
             <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-lg shadow-emerald-900/15">
               <Users className="size-5" />
             </div>
@@ -1460,38 +1398,7 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-[1800px]">
-      {/* Sidebar (desktop) */}
-      <aside className="sticky top-[73px] hidden h-[calc(100vh-73px)] w-64 shrink-0 overflow-y-auto border-l border-slate-200 bg-white lg:block">
-        {SidebarNav}
-      </aside>
-
-      {/* Sidebar (mobile drawer) */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true">
-          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setSidebarOpen(false)} />
-          <div className="absolute right-0 top-0 h-full w-72 max-w-[85vw] overflow-y-auto bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 p-3">
-              <span className="font-bold text-slate-900">القائمة</span>
-              <Button variant="ghost" size="icon" aria-label="إغلاق" onClick={() => setSidebarOpen(false)}>
-                <X className="size-5" />
-              </Button>
-            </div>
-            {SidebarNav}
-          </div>
-        </div>
-      )}
-
-      <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        {loading ? (
-          <div className="flex h-[60vh] items-center justify-center">
-            <div className="text-center">
-              <div className="mx-auto size-10 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700"></div>
-              <p className="mt-4 text-gray-600">جاري التحميل...</p>
-            </div>
-          </div>
-        ) : (
-        <>
+      <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
         {customersExpiringSoon.length > 0 && (
           <div className="mb-6 sm:mb-8">
             <Card className="bg-gradient-to-r from-red-50 via-orange-50 to-yellow-50 border-red-300 shadow-xl">
@@ -1800,8 +1707,59 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Content */}
+        {/* Tabs */}
         <div className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 sm:px-4">
+            <nav aria-label="التنقل الرئيسي" className="flex min-w-0 gap-1 overflow-x-auto py-2">
+              {/* Modified tabs to include a subscribers tab and integrated existing tabs */}
+              {[
+                { id: "overview", label: "نظرة عامة", icon: Users },
+                { id: "customers", label: "المشتركين", icon: UserPlus },
+                { id: "renewals", label: "تجديدات الشهر", icon: RefreshCw },
+                { id: "expired", label: "الاشتراكات المنتهية", icon: XCircle },
+                { id: "accounts", label: "الحسابات", icon: CreditCard },
+                { id: "reports", label: "التقرير اليومي", icon: Calendar },
+                { id: "customerProfile", label: "ملف العميل", icon: Users },
+                { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
+                ...(currentAdmin?.role === "super_admin"
+                  ? [
+                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
+                      { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
+                      { id: "admins", label: "المدراء", icon: ShieldCheck },
+                    ]
+                  : []),
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+                    activeTab === tab.id ? "bg-emerald-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <tab.icon className="h-4 w-4" />
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+
+            {currentAdmin?.role === "super_admin" && (
+              <div className="flex gap-2 p-2">
+                {/* Advanced Export Button - Super Admin Only */}
+                {currentAdmin?.role === "super_admin" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="hidden sm:flex items-center gap-2 border-green-200 text-green-700 hover:bg-green-50 bg-transparent"
+                    onClick={handleOpenExportModal}
+                  >
+                    <FileDown className="h-4 w-4" />
+                    تنزيل بيانات متقدمة
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="p-4 sm:p-6">
             {/* Overview Tab */}
             {activeTab === "overview" && (
@@ -3069,10 +3027,7 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
-        </>
-        )}
       </main>
-      </div>
 
       {/* Modal */}
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
