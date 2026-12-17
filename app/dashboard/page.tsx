@@ -69,6 +69,8 @@ type Account = {
   price: number | null
   account_type?: string | null
   actual_subscription_cost?: number | null
+  /** Set by the "convert to expired" button, regardless of the expiry date */
+  manually_expired?: boolean | null
   created_at: string
   updated_at: string
 }
@@ -80,6 +82,10 @@ type Admin = {
   role: "super_admin" | "admin"
   created_at: string
 }
+
+/** Expired = marked expired by hand, or the expiry date has passed. */
+const isAccountExpired = (account: { expiry_date: string | null; manually_expired?: boolean | null }) =>
+  account.manually_expired === true || Boolean(account.expiry_date && new Date(account.expiry_date) < new Date())
 
 const CUSTOMER_COLUMNS =
   "id,name,email,phone,account_id,start_date,end_date,price,status,auto_notifications,created_at"
@@ -806,7 +812,7 @@ export default function DashboardPage() {
     } else if (tabName === "expiredAccounts") {
       const now = new Date()
       data = accounts.filter(a => {
-        if (!a.expiry_date || new Date(a.expiry_date) >= now) return false
+        if (!isAccountExpired(a)) return false
         if (startDate) {
           const aDate = new Date(a.created_at)
           if (aDate < startDate) return false
@@ -1219,7 +1225,7 @@ export default function DashboardPage() {
             a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
           : true
       )
-      .filter((a) => activeTab === "accounts" || (a.expiry_date && new Date(a.expiry_date) < new Date())).length / pageSize
+      .filter((a) => activeTab === "accounts" || (isAccountExpired(a))).length / pageSize
   )
   
   const filteredAccountsList = accounts
@@ -1229,7 +1235,7 @@ export default function DashboardPage() {
           a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
         : true
     )
-    .filter((a) => activeTab === "accounts" || (a.expiry_date && new Date(a.expiry_date) < new Date()))
+    .filter((a) => activeTab === "accounts" || (isAccountExpired(a)))
   
   const paginatedAccounts = filteredAccountsList.slice((accountPage - 1) * pageSize, accountPage * pageSize)
 
@@ -1345,7 +1351,7 @@ export default function DashboardPage() {
         ...accounts
           .filter(
             (a) =>
-              (!a.expiry_date || new Date(a.expiry_date) >= new Date()) &&
+              !isAccountExpired(a) &&
               (a.name.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.platform.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.email?.toLowerCase().includes(globalSearchTerm.toLowerCase()))
@@ -1355,7 +1361,7 @@ export default function DashboardPage() {
         ...accounts
           .filter(
             (a) =>
-              a.expiry_date && new Date(a.expiry_date) < new Date() &&
+              isAccountExpired(a) &&
               (a.name.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.platform.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.email?.toLowerCase().includes(globalSearchTerm.toLowerCase()))
@@ -1363,6 +1369,21 @@ export default function DashboardPage() {
           .map((a) => ({ ...a, _type: "expiredAccount" })),
       ]
     : []
+
+  const setAccountManuallyExpired = async (account: Account, expired: boolean) => {
+    if (!supabase) return
+    const question = expired
+      ? `تحويل الحساب «${account.name}» إلى منتهي؟`
+      : `إعادة تفعيل الحساب «${account.name}»؟ (سيعود حسب تاريخ الانتهاء)`
+    if (!confirm(question)) return
+    const { error } = await supabase.from("accounts").update({ manually_expired: expired }).eq("id", account.id)
+    if (error) {
+      console.error("Error updating account status:", error)
+      alert("تعذّر تحديث حالة الحساب. تأكد من تنفيذ ملف scripts/010_account_manual_expired.sql على قاعدة البيانات.")
+      return
+    }
+    await afterWrite(() => refreshAccounts())
+  }
 
   if (loading) {
     return (
@@ -2521,14 +2542,14 @@ export default function DashboardPage() {
                     const availableSlots = account.max_slots - accountCustomers.length
                     const daysRemaining = account.expiry_date ? getDaysRemaining(account.expiry_date) : null
                     const isExpiringSoon = daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 7
-                    const isAccountExpired = daysRemaining !== null && daysRemaining < 0
+                    const accountExpired = isAccountExpired(account)
                     const overCapacity = Math.max(0, accountCustomers.length - account.max_slots)
 
                     return (
                       <Card
                         key={account.id}
                         className={`hover:shadow-xl transition-shadow cursor-pointer ${
-                          isAccountExpired
+                          accountExpired
                             ? "border-2 border-red-400 bg-red-50"
                             : isExpiringSoon
                               ? "border-2 border-orange-400 bg-orange-50"
@@ -2545,7 +2566,7 @@ export default function DashboardPage() {
                             <div className="flex-1">
                               <CardTitle className="text-base sm:text-lg mb-1 flex items-center gap-2">
                                 {account.platform}
-                                {isAccountExpired && (
+                                {accountExpired && (
                                   <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-medium text-white">منتهي</span>
                                 )}
                               </CardTitle>
@@ -2577,6 +2598,32 @@ export default function DashboardPage() {
                           </div>
                         </CardHeader>
                         <CardContent className="space-y-3">
+                          {!account.manually_expired && !accountExpired && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full border-red-200 text-red-700 hover:bg-red-50"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void setAccountManuallyExpired(account, true)
+                            }}
+                          >
+                            تحويل إلى منتهي
+                          </Button>
+                          )}
+                          {account.manually_expired && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="w-full border-green-200 text-green-700 hover:bg-green-50"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void setAccountManuallyExpired(account, false)
+                              }}
+                            >
+                              إعادة تفعيل الحساب
+                            </Button>
+                          )}
                           {/* Slots */}
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-gray-600">الأماكن المتاحة:</span>
@@ -2638,8 +2685,12 @@ export default function DashboardPage() {
                                   {formatDate(account.expiry_date)}
                                 </p>
                                 {daysRemaining !== null && (
-                                  <p className={`text-xs ${isAccountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
-                                    {isAccountExpired ? `منتهي منذ ${Math.abs(daysRemaining)} يوم` : `متبقي ${daysRemaining} يوم`}
+                                  <p className={`text-xs ${accountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
+                                    {accountExpired
+                                      ? daysRemaining < 0
+                                        ? `منتهي منذ ${Math.abs(daysRemaining)} يوم`
+                                        : "تم تحويله إلى منتهي"
+                                      : `متبقي ${daysRemaining} يوم`}
                                   </p>
                                 )}
                               </div>
@@ -2753,11 +2804,11 @@ export default function DashboardPage() {
 
                 {accountSearchTerm && (
                   <div className="text-sm text-gray-600 bg-blue-50 p-3 rounded-lg">
-                    النتائج: <span className="font-bold text-blue-600">{accounts.filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date()).filter(a => a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) || a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())).length}</span> نتيجة
+                    النتائج: <span className="font-bold text-blue-600">{accounts.filter((a) => isAccountExpired(a)).filter(a => a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) || a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())).length}</span> نتيجة
                   </div>
                 )}
 
-                {accounts.filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date()).filter(a =>
+                {accounts.filter((a) => isAccountExpired(a)).filter(a =>
                   accountSearchTerm
                     ? a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) ||
                       a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
@@ -2765,7 +2816,7 @@ export default function DashboardPage() {
                 ).length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                     {accounts
-                      .filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date())
+                      .filter((a) => isAccountExpired(a))
                       .filter(a =>
                         accountSearchTerm
                           ? a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) ||
@@ -2806,6 +2857,16 @@ export default function DashboardPage() {
                               </div>
                             </CardHeader>
                             <CardContent className="space-y-2">
+                              {account.manually_expired && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full border-green-200 text-green-700 hover:bg-green-50"
+                                  onClick={() => void setAccountManuallyExpired(account, false)}
+                                >
+                                  إعادة تفعيل الحساب
+                                </Button>
+                              )}
                               {/* Platform */}
                               <div className="flex items-center justify-between text-sm">
                                 <span className="text-gray-600">المنصة:</span>
@@ -2840,7 +2901,7 @@ export default function DashboardPage() {
                                   <span className="text-gray-600">تاريخ الانتهاء:</span>
                                   <div className="text-left">
                                     <p className="font-semibold text-xs text-red-700">{formatDate(account.expiry_date)}</p>
-                                    <p className="text-xs text-red-600">منتهي</p>
+                                    <p className="text-xs text-red-600">{account.manually_expired ? "منتهي (يدويًا)" : "منتهي"}</p>
                                   </div>
                                 </div>
                               )}
@@ -3255,6 +3316,7 @@ export default function DashboardPage() {
               <>
                 <div>
                   <Label htmlFor="platform">المنصة *</Label>
+                  {currentAdmin?.role === "super_admin" ? (
                   <Input
                     id="platform"
                     name="platform"
@@ -3264,6 +3326,21 @@ export default function DashboardPage() {
                     list="platforms"
                     required
                   />
+                  ) : (
+                  <select
+                    id="platform"
+                    name="platform"
+                    value={formData.platform || ""}
+                    onChange={(e) => setFormData({ ...formData, platform: e.target.value })}
+                    required
+                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                  >
+                    <option value="">اختر المنصة</option>
+                    {Array.from(new Set(accounts.map((account) => account.platform))).filter(Boolean).map((platform) => (
+                      <option key={platform} value={platform}>{platform}</option>
+                    ))}
+                  </select>
+                  )}
                   <datalist id="platforms">
                     {Array.from(new Set([...accounts.map((account) => account.platform), "Netflix", "ChatGPT", "Spotify", "YouTube Premium", "Disney+", "Shahid", "Adobe Creative Cloud"]))
                       .filter(Boolean)
@@ -3302,6 +3379,7 @@ export default function DashboardPage() {
                     options={collectAccountTypes(accounts.map((account) => account.account_type), accountTypeExtras)}
                     onChange={(value) => setFormData((prev: any) => ({ ...prev, account_type: value }))}
                     onAddOption={(value) => setAccountTypeExtras((prev) => [...prev, value])}
+                    allowCreate={currentAdmin?.role === "super_admin"}
                   />
                 </div>
                 <div>

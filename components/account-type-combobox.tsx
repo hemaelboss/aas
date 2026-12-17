@@ -42,10 +42,12 @@ type Props = {
   id?: string
   placeholder?: string
   className?: string
+  /** false = choose from the list only (normal admins) */
+  allowCreate?: boolean
 }
 
 /** Select with search and the ability to add a new value. */
-export function AccountTypeCombobox({ value, options, onChange, onAddOption, id, placeholder, className }: Props) {
+export function AccountTypeCombobox({ value, options, onChange, onAddOption, id, placeholder, className, allowCreate = true }: Props) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState<string | null>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -58,7 +60,7 @@ export function AccountTypeCombobox({ value, options, onChange, onAddOption, id,
     [options, normalized],
   )
   const typed = (query ?? "").trim()
-  const canAdd = typed.length > 0 && !options.some((option) => option.toLocaleLowerCase() === typed.toLocaleLowerCase())
+  const canAdd = allowCreate && typed.length > 0 && !options.some((option) => option.toLocaleLowerCase() === typed.toLocaleLowerCase())
 
   const choose = (next: string) => {
     onChange(next)
