@@ -140,6 +140,7 @@ export default function DashboardPage() {
   const [accountSearchTerm, setAccountSearchTerm] = useState<string>("")
   const [showExpiringOnly, setShowExpiringOnly] = useState(false)
   const [activeTab, setActiveTab] = useState("overview")
+  const [loadError, setLoadError] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -290,7 +291,7 @@ export default function DashboardPage() {
 
   const refreshStats = async () => {
     const currentMonth = new Date().toISOString().slice(0, 7)
-    const statsData = await fetch("/api/stats/monthly")
+    const statsData = await fetch("/api/stats/monthly", { signal: AbortSignal.timeout(30000) })
       .then((response) => response.json())
       .catch((error) => {
         console.error("Error loading monthly statistics:", error)
@@ -349,15 +350,27 @@ export default function DashboardPage() {
           .order("id", { ascending: true })
           .range(from, to)
 
-      const [customersData, accountsRes, adminsRes] = await Promise.all([
-        fetchAllPages<Customer>(customerQuery),
-        supabase.from("accounts").select("*").order("created_at", { ascending: false }),
-        supabase.from("admins").select("*").order("created_at", { ascending: false }),
-      ])
+      const withTimeout = <T,>(promise: Promise<T>, ms = 60000) =>
+        Promise.race([
+          promise,
+          new Promise<T>((_, reject) => setTimeout(() => reject(new Error("انتهت مهلة تحميل البيانات")), ms)),
+        ])
+      const [customersData, accountsRes, adminsRes] = await withTimeout(
+        Promise.all([
+          fetchAllPages<Customer>(customerQuery),
+          supabase.from("accounts").select("*").order("created_at", { ascending: false }),
+          supabase.from("admins").select("*").order("created_at", { ascending: false }),
+        ]),
+      )
 
       if (customersData) setCustomers(customersData)
       if (accountsRes.data) setAccounts(accountsRes.data)
       if (adminsRes.data) setAdmins(adminsRes.data)
+
+      // Show the dashboard now; the heavy monthly statistics keep loading in the background
+      hasLoadedRef.current = true
+      setLoadError(false)
+      setLoading(false)
 
       await Promise.all([
         fetchMonthlyRenewals(adminRole).catch((error) => {
@@ -367,6 +380,7 @@ export default function DashboardPage() {
       ])
     } catch (error) {
       console.error("Error loading data:", error)
+      setLoadError(true)
     } finally {
       hasLoadedRef.current = true
       setLoading(false)
@@ -1420,6 +1434,14 @@ export default function DashboardPage() {
       </header>
 
       <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {loadError && (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 p-4 sm:flex-row sm:items-center sm:justify-between" role="alert">
+            <p className="text-sm font-medium text-red-700">تعذر تحميل البيانات من الخادم (قد يكون بطيئًا أو متوقفًا). البيانات المعروضة قد تكون ناقصة.</p>
+            <Button variant="outline" className="border-red-300 text-red-700" onClick={() => void loadData(currentAdmin?.role)}>
+              إعادة المحاولة
+            </Button>
+          </div>
+        )}
         {customersExpiringSoon.length > 0 && (
           <div className="mb-6 sm:mb-8">
             <Card className="bg-gradient-to-r from-red-50 via-orange-50 to-yellow-50 border-red-300 shadow-xl">
