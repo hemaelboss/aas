@@ -2676,6 +2676,52 @@ export default function DashboardPage() {
                             </div>
                           )}
 
+                          {/* Expired subscribers: stay on the account (not deleted), do not use seats */}
+                          {(() => {
+                            const everyone = customers.filter((c) => c.account_id === account.id)
+                            const expiredOnes = everyone.filter((c) => c.status !== "active")
+                            if (everyone.length === 0) return null
+                            const revenue = everyone.reduce((sum, c) => sum + (Number(c.price) || 0), 0)
+                            const cost = account.actual_subscription_cost
+                            const profit = cost != null ? revenue - Number(cost) : null
+                            return (
+                              <>
+                                {expiredOnes.length > 0 && (
+                                  <details className="rounded-lg bg-gray-50 p-3" onClick={(e) => e.stopPropagation()}>
+                                    <summary className="cursor-pointer text-xs font-medium text-gray-700">
+                                      المشتركون المنتهون ({expiredOnes.length}) — لا يشغلون مقاعد
+                                    </summary>
+                                    <div className="mt-2 space-y-1">
+                                      {expiredOnes.map((customer) => (
+                                        <div key={customer.id} className="flex items-center justify-between rounded bg-white p-2 text-xs opacity-80">
+                                          <span className="font-medium">{customer.name}</span>
+                                          <span className="rounded bg-gray-200 px-2 py-0.5 text-gray-700">
+                                            منتهي {customer.end_date ? `· ${formatDate(customer.end_date)}` : ""}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </details>
+                                )}
+                                {currentAdmin?.role === "super_admin" && (
+                                  <div className="space-y-1 rounded-lg border border-slate-200 bg-white p-3 text-xs">
+                                    <p className="font-medium text-gray-700">
+                                      ربح الحساب (كل المشتركين: {accountCustomers.length} نشط + {expiredOnes.length} منتهي)
+                                    </p>
+                                    <div className="flex justify-between"><span className="text-gray-600">إجمالي المدفوع:</span><span className="font-bold">{revenue.toLocaleString()} ج.م</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">تكلفة الحساب:</span><span className="font-bold">{cost != null ? `${Number(cost).toLocaleString()} ج.م` : "—"}</span></div>
+                                    <div className="flex justify-between">
+                                      <span className="text-gray-600">الربح:</span>
+                                      <span className={`font-bold ${profit == null ? "" : profit >= 0 ? "text-green-700" : "text-red-600"}`}>
+                                        {profit != null ? `${profit.toLocaleString()} ج.م` : "—"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            )
+                          })()}
+
                           {/* Expiry Date */}
                           {account.expiry_date && (
                             <div className="flex items-center justify-between text-sm">
