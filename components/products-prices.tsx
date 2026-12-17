@@ -17,6 +17,7 @@ export type ProductAccount = {
   max_slots: number
   subscription_period: "monthly" | "quarterly" | "yearly" | null
   expiry_date: string | null
+  manually_expired?: boolean | null
 }
 
 type SubscriberRow = { account_id: string | null; status: "active" | "expired" | "cancelled" }
@@ -99,7 +100,8 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
 
   const today = new Date()
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`
-  const isExpired = (account: ProductAccount) => Boolean(account.expiry_date && account.expiry_date.slice(0, 10) < todayKey)
+  const isExpired = (account: ProductAccount) =>
+    account.manually_expired === true || Boolean(account.expiry_date && account.expiry_date.slice(0, 10) < todayKey)
 
   const normalizedSearch = search.trim().toLocaleLowerCase()
   const searching = normalizedSearch !== ""
@@ -289,7 +291,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
                 ? Number(Object.entries(durations.reduce<Record<string, number>>((acc, d) => ({ ...acc, [d]: (acc[d] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0][0])
                 : null
               const expiredCount = list.filter(isExpired).length
-              const undefinedCount = list.filter((a) => !a.expiry_date).length
+              const undefinedCount = list.filter((a) => !a.expiry_date && !a.manually_expired).length
               const activeCount = list.length - expiredCount - undefinedCount
               const isOpen = searching || open.has(type)
               const shown = visible[type] ?? ROWS_STEP
@@ -354,7 +356,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
                           <TableCell className={`whitespace-nowrap font-bold ${metrics.profit == null ? "" : metrics.profit >= 0 ? "text-green-700" : "text-red-600"}`}>{money(metrics.profit)}</TableCell>
                           <TableCell className="whitespace-nowrap">{percent(metrics.margin)}</TableCell>
                           <TableCell className="whitespace-nowrap">
-                            {account.expiry_date ? (
+                            {account.expiry_date || account.manually_expired ? (
                               <span className={`rounded-full px-3 py-1 text-xs font-medium ${isExpired(account) ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>{isExpired(account) ? "منتهي" : "نشط"}</span>
                             ) : (
                               <span className="text-muted-foreground">غير محدد</span>

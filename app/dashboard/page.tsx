@@ -22,8 +22,6 @@ import {
   DollarSign,
   TrendingUp,
   AlertCircle,
-  Menu,
-  X,
   MessageCircle,
   Calendar,
   Clock,
@@ -40,17 +38,9 @@ import { useRouter } from "next/navigation"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { cn } from "@/lib/utils"
-import dynamic from "next/dynamic"
-
-const TabLoading = () => (
-  <div className="flex h-40 items-center justify-center">
-    <div className="size-7 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700" />
-  </div>
-)
-// Heavy tabs are loaded only when opened, so the dashboard starts faster
-const ProductsPrices = dynamic(() => import("@/components/products-prices").then((m) => m.ProductsPrices), { ssr: false, loading: TabLoading })
-const DailyReport = dynamic(() => import("@/components/daily-report").then((m) => m.DailyReport), { ssr: false, loading: TabLoading })
-const CustomerProfile = dynamic(() => import("@/components/customer-profile").then((m) => m.CustomerProfile), { ssr: false, loading: TabLoading })
+import { ProductsPrices } from "@/components/products-prices"
+import { DailyReport } from "@/components/daily-report"
+import { CustomerProfile } from "@/components/customer-profile"
 import { AccountTypeCombobox, collectAccountTypes } from "@/components/account-type-combobox"
 
 type Customer = {
@@ -79,6 +69,8 @@ type Account = {
   price: number | null
   account_type?: string | null
   actual_subscription_cost?: number | null
+  /** Set by the "convert to expired" button, regardless of the expiry date */
+  manually_expired?: boolean | null
   created_at: string
   updated_at: string
 }
@@ -90,6 +82,10 @@ type Admin = {
   role: "super_admin" | "admin"
   created_at: string
 }
+
+/** Expired = marked expired by hand, or the expiry date has passed. */
+const isAccountExpired = (account: { expiry_date: string | null; manually_expired?: boolean | null }) =>
+  account.manually_expired === true || Boolean(account.expiry_date && new Date(account.expiry_date) < new Date())
 
 const CUSTOMER_COLUMNS =
   "id,name,email,phone,account_id,start_date,end_date,price,status,auto_notifications,created_at"
@@ -144,7 +140,6 @@ export default function DashboardPage() {
   const [accountSearchTerm, setAccountSearchTerm] = useState<string>("")
   const [showExpiringOnly, setShowExpiringOnly] = useState(false)
   const [activeTab, setActiveTab] = useState("overview")
-  const [sidebarOpen, setSidebarOpen] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -817,7 +812,7 @@ export default function DashboardPage() {
     } else if (tabName === "expiredAccounts") {
       const now = new Date()
       data = accounts.filter(a => {
-        if (!a.expiry_date || new Date(a.expiry_date) >= now) return false
+        if (!isAccountExpired(a)) return false
         if (startDate) {
           const aDate = new Date(a.created_at)
           if (aDate < startDate) return false
@@ -1230,7 +1225,7 @@ export default function DashboardPage() {
             a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
           : true
       )
-      .filter((a) => activeTab === "accounts" || (a.expiry_date && new Date(a.expiry_date) < new Date())).length / pageSize
+      .filter((a) => activeTab === "accounts" || (isAccountExpired(a))).length / pageSize
   )
   
   const filteredAccountsList = accounts
@@ -1240,7 +1235,7 @@ export default function DashboardPage() {
           a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
         : true
     )
-    .filter((a) => activeTab === "accounts" || (a.expiry_date && new Date(a.expiry_date) < new Date()))
+    .filter((a) => activeTab === "accounts" || (isAccountExpired(a)))
   
   const paginatedAccounts = filteredAccountsList.slice((accountPage - 1) * pageSize, accountPage * pageSize)
 
@@ -1356,7 +1351,7 @@ export default function DashboardPage() {
         ...accounts
           .filter(
             (a) =>
-              (!a.expiry_date || new Date(a.expiry_date) >= new Date()) &&
+              !isAccountExpired(a) &&
               (a.name.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.platform.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.email?.toLowerCase().includes(globalSearchTerm.toLowerCase()))
@@ -1366,7 +1361,7 @@ export default function DashboardPage() {
         ...accounts
           .filter(
             (a) =>
-              a.expiry_date && new Date(a.expiry_date) < new Date() &&
+              isAccountExpired(a) &&
               (a.name.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.platform.toLowerCase().includes(globalSearchTerm.toLowerCase()) ||
                 a.email?.toLowerCase().includes(globalSearchTerm.toLowerCase()))
@@ -1375,73 +1370,37 @@ export default function DashboardPage() {
       ]
     : []
 
-  const navItems = [
+  const setAccountManuallyExpired = async (account: Account, expired: boolean) => {
+    if (!supabase) return
+    const question = expired
+      ? `تحويل الحساب «${account.name}» إلى منتهي؟`
+      : `إعادة تفعيل الحساب «${account.name}»؟ (سيعود حسب تاريخ الانتهاء)`
+    if (!confirm(question)) return
+    const { error } = await supabase.from("accounts").update({ manually_expired: expired }).eq("id", account.id)
+    if (error) {
+      console.error("Error updating account status:", error)
+      alert("تعذّر تحديث حالة الحساب. تأكد من تنفيذ ملف scripts/010_account_manual_expired.sql على قاعدة البيانات.")
+      return
+    }
+    await afterWrite(() => refreshAccounts())
+  }
 
-                { id: "overview", label: "نظرة عامة", icon: Users },
-                { id: "customers", label: "المشتركين", icon: UserPlus },
-                { id: "renewals", label: "تجديدات الشهر", icon: RefreshCw },
-                { id: "expired", label: "الاشتراكات المنتهية", icon: XCircle },
-                { id: "accounts", label: "الحسابات", icon: CreditCard },
-                { id: "reports", label: "التقرير اليومي", icon: Calendar },
-                { id: "customerProfile", label: "ملف العميل", icon: Users },
-                { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
-                ...(currentAdmin?.role === "super_admin"
-                  ? [
-                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
-                      { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
-                      { id: "admins", label: "المدراء", icon: ShieldCheck },
-                    ]
-                  : []),
-  ]
-
-  const SidebarNav = (
-    <nav aria-label="التنقل الرئيسي" className="flex flex-col gap-1 p-3">
-      {navItems.map((tab) => (
-        <button
-          key={tab.id}
-          onClick={() => {
-            setActiveTab(tab.id)
-            setSidebarOpen(false)
-          }}
-          className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-            activeTab === tab.id ? "bg-emerald-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          }`}
-        >
-          <tab.icon className="h-4 w-4 shrink-0" />
-          {tab.label}
-        </button>
-      ))}
-      {currentAdmin?.role === "super_admin" && (
-        <Button
-          size="sm"
-          variant="outline"
-          className="mt-3 flex items-center justify-start gap-2 border-green-200 bg-transparent text-green-700 hover:bg-green-50"
-          onClick={() => {
-            handleOpenExportModal()
-            setSidebarOpen(false)
-          }}
-        >
-          <FileDown className="h-4 w-4" />
-          تنزيل بيانات متقدمة
-        </Button>
-      )}
-    </nav>
-  )
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="text-center">
+          <div className="mx-auto size-10 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700"></div>
+          <p className="mt-4 text-gray-600">جاري التحميل...</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-screen bg-[#f5f7f8] text-slate-900" dir="rtl">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 shadow-sm shadow-slate-900/[0.02] backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
-            <Button
-              variant="outline"
-              size="icon"
-              className="shrink-0 rounded-xl border-slate-200 lg:hidden"
-              aria-label="فتح القائمة"
-              onClick={() => setSidebarOpen(true)}
-            >
-              <Menu className="size-5" />
-            </Button>
             <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-lg shadow-emerald-900/15">
               <Users className="size-5" />
             </div>
@@ -1460,38 +1419,7 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-[1800px]">
-      {/* Sidebar (desktop) */}
-      <aside className="sticky top-[73px] hidden h-[calc(100vh-73px)] w-64 shrink-0 overflow-y-auto border-l border-slate-200 bg-white lg:block">
-        {SidebarNav}
-      </aside>
-
-      {/* Sidebar (mobile drawer) */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true">
-          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setSidebarOpen(false)} />
-          <div className="absolute right-0 top-0 h-full w-72 max-w-[85vw] overflow-y-auto bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 p-3">
-              <span className="font-bold text-slate-900">القائمة</span>
-              <Button variant="ghost" size="icon" aria-label="إغلاق" onClick={() => setSidebarOpen(false)}>
-                <X className="size-5" />
-              </Button>
-            </div>
-            {SidebarNav}
-          </div>
-        </div>
-      )}
-
-      <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        {loading ? (
-          <div className="flex h-[60vh] items-center justify-center">
-            <div className="text-center">
-              <div className="mx-auto size-10 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700"></div>
-              <p className="mt-4 text-gray-600">جاري التحميل...</p>
-            </div>
-          </div>
-        ) : (
-        <>
+      <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
         {customersExpiringSoon.length > 0 && (
           <div className="mb-6 sm:mb-8">
             <Card className="bg-gradient-to-r from-red-50 via-orange-50 to-yellow-50 border-red-300 shadow-xl">
@@ -1800,8 +1728,59 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Content */}
+        {/* Tabs */}
         <div className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 sm:px-4">
+            <nav aria-label="التنقل الرئيسي" className="flex min-w-0 gap-1 overflow-x-auto py-2">
+              {/* Modified tabs to include a subscribers tab and integrated existing tabs */}
+              {[
+                { id: "overview", label: "نظرة عامة", icon: Users },
+                { id: "customers", label: "المشتركين", icon: UserPlus },
+                { id: "renewals", label: "تجديدات الشهر", icon: RefreshCw },
+                { id: "expired", label: "الاشتراكات المنتهية", icon: XCircle },
+                { id: "accounts", label: "الحسابات", icon: CreditCard },
+                { id: "reports", label: "التقرير اليومي", icon: Calendar },
+                { id: "customerProfile", label: "ملف العميل", icon: Users },
+                { id: "expiredAccounts", label: "الحسابات المنتهية", icon: XCircle },
+                ...(currentAdmin?.role === "super_admin"
+                  ? [
+                      { id: "productsPrices", label: "المنتجات والأسعار", icon: CreditCard },
+                      { id: "performance", label: "إحصائيات الأداء", icon: TrendingUp },
+                      { id: "admins", label: "المدراء", icon: ShieldCheck },
+                    ]
+                  : []),
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+                    activeTab === tab.id ? "bg-emerald-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <tab.icon className="h-4 w-4" />
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+
+            {currentAdmin?.role === "super_admin" && (
+              <div className="flex gap-2 p-2">
+                {/* Advanced Export Button - Super Admin Only */}
+                {currentAdmin?.role === "super_admin" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="hidden sm:flex items-center gap-2 border-green-200 text-green-700 hover:bg-green-50 bg-transparent"
+                    onClick={handleOpenExportModal}
+                  >
+                    <FileDown className="h-4 w-4" />
+                    تنزيل بيانات متقدمة
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="p-4 sm:p-6">
             {/* Overview Tab */}
             {activeTab === "overview" && (
@@ -2563,14 +2542,14 @@ export default function DashboardPage() {
                     const availableSlots = account.max_slots - accountCustomers.length
                     const daysRemaining = account.expiry_date ? getDaysRemaining(account.expiry_date) : null
                     const isExpiringSoon = daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 7
-                    const isAccountExpired = daysRemaining !== null && daysRemaining < 0
+                    const accountExpired = isAccountExpired(account)
                     const overCapacity = Math.max(0, accountCustomers.length - account.max_slots)
 
                     return (
                       <Card
                         key={account.id}
                         className={`hover:shadow-xl transition-shadow cursor-pointer ${
-                          isAccountExpired
+                          accountExpired
                             ? "border-2 border-red-400 bg-red-50"
                             : isExpiringSoon
                               ? "border-2 border-orange-400 bg-orange-50"
@@ -2587,7 +2566,7 @@ export default function DashboardPage() {
                             <div className="flex-1">
                               <CardTitle className="text-base sm:text-lg mb-1 flex items-center gap-2">
                                 {account.platform}
-                                {isAccountExpired && (
+                                {accountExpired && (
                                   <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-medium text-white">منتهي</span>
                                 )}
                               </CardTitle>
@@ -2619,6 +2598,32 @@ export default function DashboardPage() {
                           </div>
                         </CardHeader>
                         <CardContent className="space-y-3">
+                          {!account.manually_expired && !accountExpired && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full border-red-200 text-red-700 hover:bg-red-50"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void setAccountManuallyExpired(account, true)
+                            }}
+                          >
+                            تحويل إلى منتهي
+                          </Button>
+                          )}
+                          {account.manually_expired && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="w-full border-green-200 text-green-700 hover:bg-green-50"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void setAccountManuallyExpired(account, false)
+                              }}
+                            >
+                              إعادة تفعيل الحساب
+                            </Button>
+                          )}
                           {/* Slots */}
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-gray-600">الأماكن المتاحة:</span>
@@ -2680,8 +2685,12 @@ export default function DashboardPage() {
                                   {formatDate(account.expiry_date)}
                                 </p>
                                 {daysRemaining !== null && (
-                                  <p className={`text-xs ${isAccountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
-                                    {isAccountExpired ? `منتهي منذ ${Math.abs(daysRemaining)} يوم` : `متبقي ${daysRemaining} يوم`}
+                                  <p className={`text-xs ${accountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
+                                    {accountExpired
+                                      ? daysRemaining < 0
+                                        ? `منتهي منذ ${Math.abs(daysRemaining)} يوم`
+                                        : "تم تحويله إلى منتهي"
+                                      : `متبقي ${daysRemaining} يوم`}
                                   </p>
                                 )}
                               </div>
@@ -2795,11 +2804,11 @@ export default function DashboardPage() {
 
                 {accountSearchTerm && (
                   <div className="text-sm text-gray-600 bg-blue-50 p-3 rounded-lg">
-                    النتائج: <span className="font-bold text-blue-600">{accounts.filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date()).filter(a => a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) || a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())).length}</span> نتيجة
+                    النتائج: <span className="font-bold text-blue-600">{accounts.filter((a) => isAccountExpired(a)).filter(a => a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) || a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())).length}</span> نتيجة
                   </div>
                 )}
 
-                {accounts.filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date()).filter(a =>
+                {accounts.filter((a) => isAccountExpired(a)).filter(a =>
                   accountSearchTerm
                     ? a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) ||
                       a.platform.toLowerCase().includes(accountSearchTerm.toLowerCase())
@@ -2807,7 +2816,7 @@ export default function DashboardPage() {
                 ).length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                     {accounts
-                      .filter((a) => a.expiry_date && new Date(a.expiry_date) < new Date())
+                      .filter((a) => isAccountExpired(a))
                       .filter(a =>
                         accountSearchTerm
                           ? a.name.toLowerCase().includes(accountSearchTerm.toLowerCase()) ||
@@ -2848,6 +2857,16 @@ export default function DashboardPage() {
                               </div>
                             </CardHeader>
                             <CardContent className="space-y-2">
+                              {account.manually_expired && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full border-green-200 text-green-700 hover:bg-green-50"
+                                  onClick={() => void setAccountManuallyExpired(account, false)}
+                                >
+                                  إعادة تفعيل الحساب
+                                </Button>
+                              )}
                               {/* Platform */}
                               <div className="flex items-center justify-between text-sm">
                                 <span className="text-gray-600">المنصة:</span>
@@ -2882,7 +2901,7 @@ export default function DashboardPage() {
                                   <span className="text-gray-600">تاريخ الانتهاء:</span>
                                   <div className="text-left">
                                     <p className="font-semibold text-xs text-red-700">{formatDate(account.expiry_date)}</p>
-                                    <p className="text-xs text-red-600">منتهي</p>
+                                    <p className="text-xs text-red-600">{account.manually_expired ? "منتهي (يدويًا)" : "منتهي"}</p>
                                   </div>
                                 </div>
                               )}
@@ -3069,10 +3088,7 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
-        </>
-        )}
       </main>
-      </div>
 
       {/* Modal */}
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
@@ -3300,6 +3316,7 @@ export default function DashboardPage() {
               <>
                 <div>
                   <Label htmlFor="platform">المنصة *</Label>
+                  {currentAdmin?.role === "super_admin" ? (
                   <Input
                     id="platform"
                     name="platform"
@@ -3309,6 +3326,21 @@ export default function DashboardPage() {
                     list="platforms"
                     required
                   />
+                  ) : (
+                  <select
+                    id="platform"
+                    name="platform"
+                    value={formData.platform || ""}
+                    onChange={(e) => setFormData({ ...formData, platform: e.target.value })}
+                    required
+                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                  >
+                    <option value="">اختر المنصة</option>
+                    {Array.from(new Set(accounts.map((account) => account.platform))).filter(Boolean).map((platform) => (
+                      <option key={platform} value={platform}>{platform}</option>
+                    ))}
+                  </select>
+                  )}
                   <datalist id="platforms">
                     {Array.from(new Set([...accounts.map((account) => account.platform), "Netflix", "ChatGPT", "Spotify", "YouTube Premium", "Disney+", "Shahid", "Adobe Creative Cloud"]))
                       .filter(Boolean)
@@ -3347,6 +3379,7 @@ export default function DashboardPage() {
                     options={collectAccountTypes(accounts.map((account) => account.account_type), accountTypeExtras)}
                     onChange={(value) => setFormData((prev: any) => ({ ...prev, account_type: value }))}
                     onAddOption={(value) => setAccountTypeExtras((prev) => [...prev, value])}
+                    allowCreate={currentAdmin?.role === "super_admin"}
                   />
                 </div>
                 <div>
