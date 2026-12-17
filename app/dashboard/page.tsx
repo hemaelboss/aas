@@ -140,6 +140,9 @@ export default function DashboardPage() {
   const [accountSearchTerm, setAccountSearchTerm] = useState<string>("")
   const [showExpiringOnly, setShowExpiringOnly] = useState(false)
   const [activeTab, setActiveTab] = useState("overview")
+  // Total renewal payments per account (loaded when a super admin opens the accounts tab)
+  const [renewalTotals, setRenewalTotals] = useState<Record<string, { sum: number; count: number }> | null>(null)
+  const [renewalTotalsError, setRenewalTotalsError] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -209,6 +212,39 @@ export default function DashboardPage() {
       autoExpireSubscriptions()
     }
   }, [customers])
+
+  // Every renewal payment, summed per account, for the account profit figure
+  useEffect(() => {
+    if (!supabase || activeTab !== "accounts" || currentAdmin?.role !== "super_admin") return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const rows = await fetchAllPages<{ account_id: string | null; price: number | null }>((from, to, includeCount) =>
+          supabase
+            .from("renewals")
+            .select("account_id,price", includeCount ? { count: "exact" } : undefined)
+            .order("id", { ascending: true })
+            .range(from, to),
+        )
+        if (cancelled) return
+        const totals: Record<string, { sum: number; count: number }> = {}
+        for (const row of rows) {
+          if (!row.account_id) continue
+          const entry = (totals[row.account_id] ??= { sum: 0, count: 0 })
+          entry.sum += Number(row.price) || 0
+          entry.count += 1
+        }
+        setRenewalTotals(totals)
+        setRenewalTotalsError(false)
+      } catch (error) {
+        console.error("Error loading renewal totals:", error)
+        if (!cancelled) setRenewalTotalsError(true)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [supabase, activeTab, currentAdmin?.role])
 
   const checkAuth = async (): Promise<Admin | null> => {
     if (!supabase) return null
@@ -2681,7 +2717,9 @@ export default function DashboardPage() {
                             const everyone = customers.filter((c) => c.account_id === account.id)
                             const expiredOnes = everyone.filter((c) => c.status !== "active")
                             if (everyone.length === 0) return null
-                            const revenue = everyone.reduce((sum, c) => sum + (Number(c.price) || 0), 0)
+                            const renewalInfo = renewalTotals?.[account.id]
+                            const revenue =
+                              everyone.reduce((sum, c) => sum + (Number(c.price) || 0), 0) + (renewalInfo?.sum ?? 0)
                             const cost = account.actual_subscription_cost
                             const profit = cost != null ? revenue - Number(cost) : null
                             return (
@@ -2708,7 +2746,9 @@ export default function DashboardPage() {
                                     <p className="font-medium text-gray-700">
                                       ربح الحساب (كل المشتركين: {accountCustomers.length} نشط + {expiredOnes.length} منتهي)
                                     </p>
-                                    <div className="flex justify-between"><span className="text-gray-600">إجمالي المدفوع:</span><span className="font-bold">{revenue.toLocaleString()} ج.م</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">إجمالي المدفوع (اشتراكات + {renewalInfo?.count ?? 0} تجديد):</span><span className="font-bold">{revenue.toLocaleString()} ج.م</span></div>
+                                    {renewalTotals === null && !renewalTotalsError && <p className="text-gray-500">جارٍ تحميل التجديدات...</p>}
+                                    {renewalTotalsError && <p className="text-red-600">تعذر تحميل التجديدات، فقد يكون المدفوع ناقصًا.</p>}
                                     <div className="flex justify-between"><span className="text-gray-600">تكلفة الحساب:</span><span className="font-bold">{cost != null ? `${Number(cost).toLocaleString()} ج.م` : "—"}</span></div>
                                     <div className="flex justify-between">
                                       <span className="text-gray-600">الربح:</span>
