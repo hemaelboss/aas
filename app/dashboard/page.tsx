@@ -148,6 +148,16 @@ export default function DashboardPage() {
   const [customersPage, setCustomersPage] = useState<{ total: number; rows: Customer[] }>({ total: 0, rows: [] })
   const [customersPageLoading, setCustomersPageLoading] = useState(false)
   const [dataVersion, setDataVersion] = useState(0)
+  // Per-account numbers and subscribers for the visible accounts, computed by the database (scripts/015_account_details.sql)
+  type AccountDetail = {
+    active_count: number
+    expired_count: number
+    subscribers: { id: string; name: string; end_date: string; status: string }[]
+    renewals_count: number | null
+    total_paid: number | null
+  }
+  const [accountDetails, setAccountDetails] = useState<Record<string, AccountDetail>>({})
+  const [accountDetailsFailed, setAccountDetailsFailed] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -247,7 +257,6 @@ export default function DashboardPage() {
       clearTimeout(timer)
     }
   }, [supabase, rpcAvailable, activeTab, searchTerm, selectedAccountFilter, startDateFilter, endDateFilter, showExpiringOnly, subscriberPage, dataVersion])
-
   const checkAuth = async (): Promise<Admin | null> => {
     if (!supabase) return null
 
@@ -1330,6 +1339,28 @@ export default function DashboardPage() {
     .filter((a) => activeTab === "accounts" || (isAccountExpired(a)))
   
   const paginatedAccounts = filteredAccountsList.slice((accountPage - 1) * pageSize, accountPage * pageSize)
+
+  // Accounts tab: numbers and subscribers for the visible page only, computed inside the database
+  const visibleAccountIds = paginatedAccounts.map((account) => account.id).join(",")
+  useEffect(() => {
+    if (!supabase || activeTab !== "accounts" || !visibleAccountIds) return
+    let cancelled = false
+    ;(async () => {
+      const { data, error } = await supabase.rpc("account_details", { p_ids: visibleAccountIds.split(",") })
+      if (cancelled) return
+      if (error || !data) {
+        console.error("account_details failed, using the in-browser list:", error)
+        setAccountDetailsFailed(true)
+      } else {
+        setAccountDetailsFailed(false)
+        setAccountDetails((previous) => ({ ...previous, ...data }))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [supabase, activeTab, visibleAccountIds, dataVersion])
+
 
   // Reset pagination for accounts when search term changes
   useEffect(() => {
@@ -2612,7 +2643,7 @@ export default function DashboardPage() {
             )}
 
             {/* Accounts Tab */}
-            {activeTab === "accounts" && customersReady && (
+            {activeTab === "accounts" && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">إدارة الحسابات</h2>
@@ -2654,7 +2685,13 @@ export default function DashboardPage() {
                         : true
                     )
                     .map((account) => {
-                    const accountCustomers = getAccountCustomers(account.id)
+                    // Numbers come from the database; the in-browser customers list is only the fallback
+                    const detail = accountDetails[account.id]
+                    const detailLoading = !detail && !customersReady
+                    const everyone: { id: string; name: string; end_date: string; status: string }[] = detail
+                      ? detail.subscribers
+                      : customers.filter((c) => c.account_id === account.id)
+                    const accountCustomers = everyone.filter((c) => c.status === "active")
                     const availableSlots = account.max_slots - accountCustomers.length
                     const daysRemaining = account.expiry_date ? getDaysRemaining(account.expiry_date) : null
                     const isExpiringSoon = daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 7
@@ -2672,7 +2709,7 @@ export default function DashboardPage() {
                               : ""
                         }`}
                         onClick={() => {
-                          if (availableSlots > 0) {
+                          if (availableSlots > 0 && !detailLoading) {
                             openModal("addCustomer", { account_id: account.id })
                           }
                         }}
@@ -2743,8 +2780,8 @@ export default function DashboardPage() {
                           {/* Slots */}
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-gray-600">الأماكن المتاحة:</span>
-                            <span className={`font-bold ${availableSlots <= 0 ? "text-red-600" : "text-green-600"}`}>
-                              {Math.max(0, availableSlots)} / {account.max_slots}
+                            <span className={`font-bold ${detailLoading ? "text-gray-400" : availableSlots <= 0 ? "text-red-600" : "text-green-600"}`}>
+                              {detailLoading ? "…" : Math.max(0, availableSlots)} / {account.max_slots}
                             </span>
                           </div>
                           {overCapacity > 0 && (
@@ -2792,6 +2829,53 @@ export default function DashboardPage() {
                             </div>
                           )}
 
+                          {/* Expired subscribers: stay on the account (not deleted), do not use seats */}
+                          {(() => {
+                            const expiredOnes = everyone.filter((c) => c.status !== "active")
+                            if (everyone.length === 0) return null
+                            const revenue = detail?.total_paid ?? null
+                            const cost = account.actual_subscription_cost
+                            const profit = cost != null && revenue != null ? revenue - Number(cost) : null
+                            return (
+                              <>
+                                {expiredOnes.length > 0 && (
+                                  <details className="rounded-lg bg-gray-50 p-3" onClick={(e) => e.stopPropagation()}>
+                                    <summary className="cursor-pointer text-xs font-medium text-gray-700">
+                                      المشتركون المنتهون ({expiredOnes.length}) — لا يشغلون مقاعد
+                                    </summary>
+                                    <div className="mt-2 space-y-1">
+                                      {expiredOnes.map((customer) => (
+                                        <div key={customer.id} className="flex items-center justify-between rounded bg-white p-2 text-xs opacity-80">
+                                          <span className="font-medium">{customer.name}</span>
+                                          <span className="rounded bg-gray-200 px-2 py-0.5 text-gray-700">
+                                            منتهي {customer.end_date ? `· ${formatDate(customer.end_date)}` : ""}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </details>
+                                )}
+                                {currentAdmin?.role === "super_admin" && (
+                                  <div className="space-y-1 rounded-lg border border-slate-200 bg-white p-3 text-xs">
+                                    <p className="font-medium text-gray-700">
+                                      ربح الحساب (كل المشتركين: {accountCustomers.length} نشط + {expiredOnes.length} منتهي)
+                                    </p>
+                                    <div className="flex justify-between"><span className="text-gray-600">إجمالي المدفوع (اشتراكات + {detail?.renewals_count ?? 0} تجديد):</span><span className="font-bold">{revenue != null ? `${Number(revenue).toLocaleString()} ج.م` : "—"}</span></div>
+                                    {!detail && !accountDetailsFailed && <p className="text-gray-500">جارٍ التحميل...</p>}
+                                    {accountDetailsFailed && !detail && <p className="text-red-600">تعذر تحميل المدفوعات؛ نفّذ سكربت 015 في قاعدة البيانات.</p>}
+                                    <div className="flex justify-between"><span className="text-gray-600">تكلفة الحساب:</span><span className="font-bold">{cost != null ? `${Number(cost).toLocaleString()} ج.م` : "—"}</span></div>
+                                    <div className="flex justify-between">
+                                      <span className="text-gray-600">الربح:</span>
+                                      <span className={`font-bold ${profit == null ? "" : profit >= 0 ? "text-green-700" : "text-red-600"}`}>
+                                        {profit != null ? `${profit.toLocaleString()} ج.م` : "—"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            )
+                          })()}
+
                           {/* Expiry Date */}
                           {account.expiry_date && (
                             <div className="flex items-center justify-between text-sm">
@@ -2836,7 +2920,7 @@ export default function DashboardPage() {
                           )}
 
                           {/* Add Subscriber Button */}
-                          {availableSlots > 0 && (
+                          {availableSlots > 0 && !detailLoading && (
                             <Button
                               size="sm"
                               className="w-full bg-indigo-600 hover:bg-indigo-700"
