@@ -148,6 +148,10 @@ export default function DashboardPage() {
   const [customersPage, setCustomersPage] = useState<{ total: number; rows: Customer[] }>({ total: 0, rows: [] })
   const [customersPageLoading, setCustomersPageLoading] = useState(false)
   const [dataVersion, setDataVersion] = useState(0)
+  // Expired tab: one page at a time from the database (scripts/016_expired_functions.sql)
+  const [expiredRpcOk, setExpiredRpcOk] = useState(true)
+  const [expiredAccountCounts, setExpiredAccountCounts] = useState<Record<string, number> | null>(null)
+  const [expiredData, setExpiredData] = useState<{ total: number; rows: Customer[] } | null>(null)
   // Per-account numbers and subscribers for the visible accounts, computed by the database (scripts/015_account_details.sql)
   type AccountDetail = {
     active_count: number
@@ -1361,6 +1365,22 @@ export default function DashboardPage() {
     }
   }, [supabase, activeTab, visibleAccountIds, dataVersion])
 
+  // Expired accounts tab: active subscriber count per expired account, computed by the database
+  const expiredAccountIds = accounts.filter((a) => isAccountExpired(a)).map((a) => a.id).join(",")
+  useEffect(() => {
+    if (!supabase || activeTab !== "expiredAccounts" || !expiredAccountIds) return
+    let cancelled = false
+    ;(async () => {
+      const { data, error } = await supabase.rpc("account_active_counts", { p_ids: expiredAccountIds.split(",") })
+      if (cancelled) return
+      if (error || !data) console.error("account_active_counts failed, using the in-browser list:", error)
+      else setExpiredAccountCounts(data)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [supabase, activeTab, expiredAccountIds, dataVersion])
+
 
   // Reset pagination for accounts when search term changes
   useEffect(() => {
@@ -1377,8 +1397,38 @@ export default function DashboardPage() {
         : true
     )
   
-  const totalExpiredPages = Math.ceil(filteredExpiredCustomers.length / pageSize)
-  const paginatedExpiredCustomers = filteredExpiredCustomers.slice((expiredPage - 1) * pageSize, expiredPage * pageSize)
+  const expiredViaDb = expiredRpcOk
+  const expiredTotal = expiredViaDb ? (expiredData?.total ?? 0) : filteredExpiredCustomers.length
+  const totalExpiredPages = Math.ceil(expiredTotal / pageSize)
+  const paginatedExpiredCustomers = expiredViaDb
+    ? (expiredData?.rows ?? [])
+    : filteredExpiredCustomers.slice((expiredPage - 1) * pageSize, expiredPage * pageSize)
+
+  // Expired tab: search, date filter and paging are done inside the database
+  useEffect(() => {
+    if (!supabase || !expiredRpcOk || activeTab !== "expired") return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase.rpc("expired_page", {
+        p_search: searchTerm,
+        p_start: tabTimeFilters.expired.startDate || null,
+        p_end: tabTimeFilters.expired.endDate || null,
+        p_limit: pageSize,
+        p_offset: (expiredPage - 1) * pageSize,
+      })
+      if (cancelled) return
+      if (error || !data) {
+        console.error("expired_page failed, using the in-browser list:", error)
+        setExpiredRpcOk(false)
+      } else {
+        setExpiredData(data)
+      }
+    }, searchTerm ? 300 : 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [supabase, expiredRpcOk, activeTab, searchTerm, tabTimeFilters.expired.startDate, tabTimeFilters.expired.endDate, expiredPage, dataVersion])
 
   // Reset pagination for expired when filters change
   useEffect(() => {
@@ -2468,17 +2518,17 @@ export default function DashboardPage() {
               </div>
             )}
             
-            {activeTab === "expired" && customersReady && (
+            {activeTab === "expired" && (expiredViaDb || customersReady) && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">الاشتراكات المنتهية</h2>
                   <div className="bg-red-100 text-red-700 px-4 py-2 rounded-lg font-medium">
-                  {filteredExpiredCustomers.length} اشتراك منتهي
+                  {expiredTotal} اشتراك منتهي
                   </div>
                 </div>
 
                 {/* Time Filter for Expired */}
-                <TimeFilterComponent tabName="expired" count={getFilteredTabData("expired").length} />
+                <TimeFilterComponent tabName="expired" count={expiredTotal} />
                 
                 {/* Search Input */}
                 <div className="relative">
@@ -2493,7 +2543,7 @@ export default function DashboardPage() {
 
                 {searchTerm && (
                   <div className="text-sm text-gray-600 bg-blue-50 p-3 rounded-lg">
-                    النتائج: <span className="font-bold text-blue-600">{filteredExpiredCustomers.length}</span> نتيجة
+                    النتائج: <span className="font-bold text-blue-600">{expiredTotal}</span> نتيجة
                   </div>
                 )}
 
@@ -2568,7 +2618,7 @@ export default function DashboardPage() {
                         )
                       })}
 
-                    {filteredExpiredCustomers.length === 0 && (
+                    {expiredTotal === 0 && !(expiredViaDb && !expiredData) && (
                       <div className="text-center py-12">
                         <CheckCircle className="h-16 w-16 text-green-500 mx-auto mb-4" />
                         <p className="text-gray-600 text-lg">لا توجد اشتراكات منتهية</p>
@@ -2982,7 +3032,7 @@ export default function DashboardPage() {
             )}
 
             {/* Expired Accounts Tab */}
-            {activeTab === "expiredAccounts" && customersReady && (
+            {activeTab === "expiredAccounts" && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">الحسابات المنتهية</h2>
@@ -3024,7 +3074,7 @@ export default function DashboardPage() {
                           : true
                       )
                       .map((account) => {
-                        const accountCustomers = getAccountCustomers(account.id)
+                        const activeCount: number | null = expiredAccountCounts ? (expiredAccountCounts[account.id] ?? 0) : customersReady ? getAccountCustomers(account.id).length : null
                         return (
                           <Card
                             key={account.id}
@@ -3076,8 +3126,8 @@ export default function DashboardPage() {
                               {/* Subscribers Count */}
                               <div className="flex items-center justify-between text-sm">
                                 <span className="text-gray-600">المشتركين:</span>
-                                <span className={`font-bold ${accountCustomers.length > 0 ? "text-orange-600" : "text-gray-500"}`}>
-                                  {accountCustomers.length} / {account.max_slots}
+                                <span className={`font-bold ${(activeCount ?? 0) > 0 ? "text-orange-600" : "text-gray-500"}`}>
+                                  {activeCount ?? "…"} / {account.max_slots}
                                 </span>
                               </div>
 
