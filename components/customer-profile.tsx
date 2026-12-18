@@ -123,25 +123,58 @@ export function groupPeople(customers: ProfileCustomer[]): Person[] {
 }
 
 type Props = {
-  customers: ProfileCustomer[]
   accounts: ProfileAccount[]
   supabase: any
   /** Amounts, cost and profit are only shown to super admins. */
   showMoney: boolean
   onRenew: (customer: any) => void
+  /** Bumped after every save so the open profile is read again. */
+  dataVersion?: number
 }
 
-export function CustomerProfile({ customers, accounts, supabase, showMoney, onRenew }: Props) {
+export function CustomerProfile({ accounts, supabase, showMoney, onRenew, dataVersion = 0 }: Props) {
   const [query, setQuery] = useState("")
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  // Subscriptions found by the database search (customer_search, scripts/017) and the text used to find the open profile
+  const [found, setFound] = useState<ProfileCustomer[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const [selectedQuery, setSelectedQuery] = useState("")
   const [renewals, setRenewals] = useState<RenewalRow[]>([])
   const [renewalsError, setRenewalsError] = useState(false)
 
-  const people = useMemo(() => groupPeople(customers), [customers])
+  const people = useMemo(() => groupPeople(found), [found])
   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts])
 
   const trimmed = query.trim().toLocaleLowerCase()
   const digits = trimmed.replace(/\D/g, "")
+
+  // Search inside the database; re-run (for the open profile) after every save
+  const searchText = trimmed.length >= 2 ? trimmed : selectedKey ? selectedQuery : ""
+  useEffect(() => {
+    if (searchText.length < 2) {
+      if (!selectedKey) setFound([])
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setSearching(true)
+      const { data, error } = await supabase.rpc("customer_search", { p_query: searchText })
+      if (cancelled) return
+      setSearching(false)
+      if (error || !data) {
+        console.error("customer_search failed:", error)
+        setSearchFailed(true)
+      } else {
+        setSearchFailed(false)
+        setFound(data)
+      }
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [searchText, dataVersion, supabase]) // eslint-disable-line react-hooks/exhaustive-deps
   const results = useMemo(() => {
     if (trimmed.length < 2) return []
     return people
@@ -154,7 +187,13 @@ export function CustomerProfile({ customers, accounts, supabase, showMoney, onRe
       .slice(0, 10)
   }, [people, trimmed, digits])
 
-  const person = selectedKey ? people.find((p) => p.key === selectedKey) ?? null : null
+  // Keep the open profile on screen while a new search replaces the results
+  const livePerson = selectedKey ? people.find((p) => p.key === selectedKey) ?? null : null
+  const [snapshot, setSnapshot] = useState<Person | null>(null)
+  useEffect(() => {
+    if (livePerson) setSnapshot(livePerson)
+  }, [livePerson])
+  const person = livePerson ?? (selectedKey ? snapshot : null)
   const rowIds = person ? person.rows.map((r) => r.id).join(",") : ""
 
   // Load this person's renewals (reloads when the customers list refreshes, e.g. after renewing)
@@ -184,7 +223,7 @@ export function CustomerProfile({ customers, accounts, supabase, showMoney, onRe
     return () => {
       cancelled = true
     }
-  }, [rowIds, customers, supabase]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rowIds, dataVersion, supabase]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const today = localDay(new Date().toISOString())
   const describe = (accountId: string | null, customer: ProfileCustomer) => {
@@ -259,6 +298,7 @@ export function CustomerProfile({ customers, accounts, supabase, showMoney, onRe
                 aria-selected={result.key === selectedKey}
                 onClick={() => {
                   setSelectedKey(result.key)
+                  setSelectedQuery(result.phone || result.email || result.name)
                   setQuery("")
                 }}
                 className="block w-full border-b p-3 text-right last:border-b-0 hover:bg-muted"
@@ -269,7 +309,11 @@ export function CustomerProfile({ customers, accounts, supabase, showMoney, onRe
                 </span>
               </button>
             ))}
-            {results.length === 0 && <div className="p-4 text-center text-sm text-muted-foreground">لا يوجد عميل مطابق</div>}
+            {results.length === 0 && (
+              <div className="p-4 text-center text-sm text-muted-foreground">
+                {searchFailed ? "تعذر البحث؛ نفّذ سكربت 017 في قاعدة البيانات" : searching ? "جارٍ البحث..." : "لا يوجد عميل مطابق"}
+              </div>
+            )}
           </div>
         )}
         {trimmed.length >= 2 && results.length === 10 && (

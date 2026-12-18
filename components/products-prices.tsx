@@ -67,14 +67,14 @@ function metricsOf(price: number | null, cost: number | null, seats: number): Me
 
 type Props = {
   accounts: ProductAccount[]
-  /** Used to count the real subscribers (active) of each account. */
-  customers: SubscriberRow[]
+  /** Real (active) subscribers of each account, counted by the database. */
+  activeCounts: Record<string, number> | null
   supabase: any
   onSaved: () => Promise<void> | void
 }
 
 /** "Products & prices": products are the accounts, grouped by account type. Click a type to see its accounts. */
-export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props) {
+export function ProductsPrices({ accounts, activeCounts, supabase, onSaved }: Props) {
   const [search, setSearch] = useState("")
   const [typeFilter, setTypeFilter] = useState("all")
   const [open, setOpen] = useState<Set<string>>(new Set())
@@ -90,13 +90,7 @@ export function ProductsPrices({ accounts, customers, supabase, onSaved }: Props
   )
 
   // Real subscribers per account (active subscriptions)
-  const subscribers = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const customer of customers) {
-      if (customer.account_id && customer.status === "active") map.set(customer.account_id, (map.get(customer.account_id) ?? 0) + 1)
-    }
-    return map
-  }, [customers])
+  const subscribers = useMemo(() => new Map<string, number>(Object.entries(activeCounts ?? {})), [activeCounts])
 
   const today = new Date()
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`

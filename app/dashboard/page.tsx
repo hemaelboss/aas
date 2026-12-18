@@ -1365,6 +1365,29 @@ export default function DashboardPage() {
     }
   }, [supabase, activeTab, visibleAccountIds, dataVersion])
 
+  // Products & prices tab: active subscribers of every account, counted by the database
+  const [allActiveCounts, setAllActiveCounts] = useState<Record<string, number> | null>(null)
+  const allAccountIds = accounts.map((a) => a.id).join(",")
+  useEffect(() => {
+    if (!supabase || activeTab !== "productsPrices" || !allAccountIds) return
+    let cancelled = false
+    ;(async () => {
+      const { data, error } = await supabase.rpc("account_active_counts", { p_ids: allAccountIds.split(",") })
+      if (cancelled) return
+      if (error || !data) {
+        console.error("account_active_counts failed, using the in-browser list:", error)
+        if (customersReady) {
+          const local: Record<string, number> = {}
+          for (const c of customers) if (c.account_id && c.status === "active") local[c.account_id] = (local[c.account_id] ?? 0) + 1
+          setAllActiveCounts(local)
+        }
+      } else setAllActiveCounts(data)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [supabase, activeTab, allAccountIds, dataVersion, customersReady]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Expired accounts tab: active subscriber count per expired account, computed by the database
   const expiredAccountIds = accounts.filter((a) => isAccountExpired(a)).map((a) => a.id).join(",")
   useEffect(() => {
@@ -2423,7 +2446,7 @@ export default function DashboardPage() {
             )}
 
             {/* Monthly Renewals Tab */}
-            {activeTab === "renewals" && customersReady && (
+            {activeTab === "renewals" && (
               <div className="space-y-4 sm:space-y-6">
                 <h2 className="text-xl sm:text-2xl font-bold text-gray-800">
                   تجديدات الشهر الحالي ({monthlyRenewals.length})
@@ -2669,22 +2692,22 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {activeTab === "productsPrices" && customersReady && currentAdmin?.role === "super_admin" && (
-              <ProductsPrices accounts={accounts} customers={customers} supabase={supabase} onSaved={() => refreshAccounts()} />
+            {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
+              <ProductsPrices accounts={accounts} activeCounts={allActiveCounts} supabase={supabase} onSaved={() => refreshAccounts()} />
             )}
 
-            {activeTab === "reports" && customersReady && (
+            {activeTab === "reports" && (
               <DailyReport
-                customers={customers}
                 accounts={accounts}
+                dataVersion={dataVersion}
                 supabase={supabase}
                 showMoney={currentAdmin?.role === "super_admin"}
               />
             )}
 
-            {activeTab === "customerProfile" && customersReady && (
+            {activeTab === "customerProfile" && (
               <CustomerProfile
-                customers={customers}
+                dataVersion={dataVersion}
                 accounts={accounts}
                 supabase={supabase}
                 showMoney={currentAdmin?.role === "super_admin"}

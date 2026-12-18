@@ -162,25 +162,46 @@ function ProductTable({ sales }: { sales: Sale[] }) {
 }
 
 type Props = {
-  customers: ReportCustomer[]
   accounts: ReportAccount[]
   supabase: any
   /** Amounts are only shown to super admins; profit is never shown here. */
   showMoney: boolean
+  /** Bumped after every save so the report is read again. */
+  dataVersion?: number
 }
 
-export function DailyReport({ customers, accounts, supabase, showMoney }: Props) {
+const nextMonthStart = (key: string) => {
+  const year = Number(key.slice(0, 4))
+  const month = Number(key.slice(5, 7))
+  return month === 12 ? `${year + 1}-01-01` : `${year}-${pad(month + 1)}-01`
+}
+
+export function DailyReport({ accounts, supabase, showMoney, dataVersion = 0 }: Props) {
   const todayKey = dayKey(new Date())
   const [day, setDay] = useState(todayKey)
   const [month, setMonth] = useState(todayKey.slice(0, 7))
   const [renewals, setRenewals] = useState<Record<string, RenewalRow[]>>({})
+  // Subscriptions that started in each shown month, and the customers behind renewals, read from the database per month
+  const [monthCustomers, setMonthCustomers] = useState<Record<string, ReportCustomer[]>>({})
+  const [renewalCustomers, setRenewalCustomers] = useState<Record<string, ReportCustomer>>({})
   const [errors, setErrors] = useState<Record<string, boolean>>({})
+  const seenVersion = useRef(dataVersion)
   const loading = useRef(new Set<string>())
   const dailyRef = useRef<HTMLElement>(null)
 
   const dayMonth = day.slice(0, 7)
 
-  // Load the renewals of the months being shown (cached per month)
+  // After a save, forget the cached months so the report is read again
+  useEffect(() => {
+    if (seenVersion.current === dataVersion) return
+    seenVersion.current = dataVersion
+    setRenewals({})
+    setMonthCustomers({})
+    setRenewalCustomers({})
+    setErrors({})
+  }, [dataVersion])
+
+  // Load the months being shown (cached per month): renewals + subscriptions started in the month + customers of those renewals
   useEffect(() => {
     for (const key of new Set([dayMonth, month])) {
       if (!key || key.length !== 7 || renewals[key] || loading.current.has(key)) continue
@@ -202,6 +223,36 @@ export function DailyReport({ customers, accounts, supabase, showMoney }: Props)
             rows.push(...(data ?? []))
             if (!data || data.length < 1000) break
           }
+
+          const started: ReportCustomer[] = []
+          for (let start = 0; ; start += 1000) {
+            const { data, error } = await supabase
+              .from("customers")
+              .select("id, name, email, phone, account_id, start_date, price")
+              .gte("start_date", `${key}-01`)
+              .lt("start_date", nextMonthStart(key))
+              .order("start_date", { ascending: true })
+              .order("id", { ascending: true })
+              .range(start, start + 999)
+            if (error) throw error
+            started.push(...(data ?? []))
+            if (!data || data.length < 1000) break
+          }
+
+          const known = new Set(started.map((c) => c.id))
+          const missing = Array.from(new Set(rows.map((r) => r.customer_id))).filter((id) => !known.has(id))
+          const others: ReportCustomer[] = []
+          for (let index = 0; index < missing.length; index += 200) {
+            const { data, error } = await supabase
+              .from("customers")
+              .select("id, name, email, phone, account_id, start_date, price")
+              .in("id", missing.slice(index, index + 200))
+            if (error) throw error
+            others.push(...(data ?? []))
+          }
+
+          setMonthCustomers((prev) => ({ ...prev, [key]: started }))
+          setRenewalCustomers((prev) => ({ ...prev, ...Object.fromEntries(others.map((c) => [c.id, c])) }))
           setRenewals((prev) => ({ ...prev, [key]: rows }))
         } catch (error) {
           console.error("Error loading renewals report:", error)
@@ -214,7 +265,11 @@ export function DailyReport({ customers, accounts, supabase, showMoney }: Props)
   }, [dayMonth, month, renewals, supabase])
 
   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts])
-  const customerById = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers])
+  const customerById = useMemo(() => {
+    const map = new Map<string, ReportCustomer>(Object.entries(renewalCustomers))
+    for (const list of Object.values(monthCustomers)) for (const c of list) map.set(c.id, c)
+    return map
+  }, [monthCustomers, renewalCustomers])
 
   const describe = (accountId: string | null, customer: ReportCustomer | undefined) => {
     const account = accountId ? accountById.get(accountId) : undefined
@@ -231,7 +286,7 @@ export function DailyReport({ customers, accounts, supabase, showMoney }: Props)
 
   const salesOfMonth = (key: string): Sale[] => {
     const sales: Sale[] = []
-    for (const customer of customers) {
+    for (const customer of monthCustomers[key] ?? []) {
       if (!customer.start_date?.startsWith(key)) continue
       sales.push({
         id: `n-${customer.id}`,
@@ -258,8 +313,8 @@ export function DailyReport({ customers, accounts, supabase, showMoney }: Props)
     return sales
   }
 
-  const daySales = useMemo(() => salesOfMonth(dayMonth).filter((s) => s.day === day), [customers, accounts, renewals, day, dayMonth]) // eslint-disable-line react-hooks/exhaustive-deps
-  const monthSales = useMemo(() => salesOfMonth(month), [customers, accounts, renewals, month]) // eslint-disable-line react-hooks/exhaustive-deps
+  const daySales = useMemo(() => salesOfMonth(dayMonth).filter((s) => s.day === day), [monthCustomers, renewalCustomers, accounts, renewals, day, dayMonth]) // eslint-disable-line react-hooks/exhaustive-deps
+  const monthSales = useMemo(() => salesOfMonth(month), [monthCustomers, renewalCustomers, accounts, renewals, month]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const perDay = useMemo(() => {
     const map = new Map<string, { created: number; renewed: number; revenue: number }>()
