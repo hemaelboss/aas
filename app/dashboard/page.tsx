@@ -141,6 +141,13 @@ export default function DashboardPage() {
   const [showExpiringOnly, setShowExpiringOnly] = useState(false)
   const [activeTab, setActiveTab] = useState("overview")
   const [loadError, setLoadError] = useState(false)
+  // Heavy work runs in the database (scripts/014_dashboard_functions.sql); the full customers list loads in the background
+  const [rpcAvailable, setRpcAvailable] = useState(true)
+  const [customersReady, setCustomersReady] = useState(false)
+  const [overview, setOverview] = useState<any>(null)
+  const [customersPage, setCustomersPage] = useState<{ total: number; rows: Customer[] }>({ total: 0, rows: [] })
+  const [customersPageLoading, setCustomersPageLoading] = useState(false)
+  const [dataVersion, setDataVersion] = useState(0)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalType, setModalType] = useState<
     "addCustomer" | "editCustomer" | "renewCustomer" | "addAccount" | "editAccount" | "addAdmin"
@@ -210,6 +217,36 @@ export default function DashboardPage() {
       autoExpireSubscriptions()
     }
   }, [customers])
+
+  // Subscribers tab: one page at a time, searched and filtered inside the database
+  useEffect(() => {
+    if (!supabase || !rpcAvailable || activeTab !== "customers") return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setCustomersPageLoading(true)
+      const { data, error } = await supabase.rpc("customers_page", {
+        p_search: searchTerm,
+        p_account: selectedAccountFilter === "all" ? null : selectedAccountFilter,
+        p_start: startDateFilter || null,
+        p_end: endDateFilter || null,
+        p_expiring: showExpiringOnly,
+        p_limit: pageSize,
+        p_offset: (subscriberPage - 1) * pageSize,
+      })
+      if (cancelled) return
+      if (error || !data) {
+        console.error("customers_page failed, using the in-browser list:", error)
+        setRpcAvailable(false)
+      } else {
+        setCustomersPage(data)
+      }
+      setCustomersPageLoading(false)
+    }, searchTerm ? 300 : 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [supabase, rpcAvailable, activeTab, searchTerm, selectedAccountFilter, startDateFilter, endDateFilter, showExpiringOnly, subscriberPage, dataVersion])
 
   const checkAuth = async (): Promise<Admin | null> => {
     if (!supabase) return null
@@ -318,6 +355,8 @@ export default function DashboardPage() {
       console.error("Refresh after save failed, reloading everything:", error)
       void loadData()
     }
+    // Re-read the database-computed numbers and the visible page
+    setDataVersion((version) => version + 1)
   }
 
   /** Re-read only the given customers and merge them in; removed ids are dropped. */
@@ -355,29 +394,60 @@ export default function DashboardPage() {
           promise,
           new Promise<T>((_, reject) => setTimeout(() => reject(new Error("انتهت مهلة تحميل البيانات")), ms)),
         ])
-      const [customersData, accountsRes, adminsRes] = await withTimeout(
+
+      // Small, fast requests first: accounts, admins and the overview numbers computed by the database
+      const [accountsRes, adminsRes, overviewRes] = await withTimeout(
         Promise.all([
-          fetchAllPages<Customer>(customerQuery),
           supabase.from("accounts").select("*").order("created_at", { ascending: false }),
           supabase.from("admins").select("*").order("created_at", { ascending: false }),
+          supabase.rpc("dashboard_overview"),
         ]),
       )
-
-      if (customersData) setCustomers(customersData)
       if (accountsRes.data) setAccounts(accountsRes.data)
       if (adminsRes.data) setAdmins(adminsRes.data)
 
-      // Show the dashboard now; the heavy monthly statistics keep loading in the background
-      hasLoadedRef.current = true
-      setLoadError(false)
-      setLoading(false)
+      const useDatabaseFunctions = !overviewRes.error && overviewRes.data != null
+      setRpcAvailable(useDatabaseFunctions)
+      if (useDatabaseFunctions) {
+        setOverview(overviewRes.data)
+      } else {
+        console.warn("dashboard_overview() is not available; using the full in-browser load", overviewRes.error)
+      }
 
-      await Promise.all([
-        fetchMonthlyRenewals(adminRole).catch((error) => {
-          console.error("Error loading current month renewals:", error)
-        }),
-        refreshStats(),
-      ])
+      const loadAllCustomers = async () => {
+        const all = await withTimeout(fetchAllPages<Customer>(customerQuery), 180000)
+        setCustomers(all)
+        setCustomersReady(true)
+      }
+
+      if (useDatabaseFunctions) {
+        // First paint right away; everything that still needs every customer finishes in the background
+        hasLoadedRef.current = true
+        setLoadError(false)
+        setLoading(false)
+        setDataVersion((version) => version + 1)
+        await Promise.all([
+          loadAllCustomers().catch((error) => {
+            console.error("Error loading all customers:", error)
+            setLoadError(true)
+          }),
+          fetchMonthlyRenewals(adminRole).catch((error) => {
+            console.error("Error loading current month renewals:", error)
+          }),
+          refreshStats(),
+        ])
+      } else {
+        await loadAllCustomers()
+        hasLoadedRef.current = true
+        setLoadError(false)
+        setLoading(false)
+        await Promise.all([
+          fetchMonthlyRenewals(adminRole).catch((error) => {
+            console.error("Error loading current month renewals:", error)
+          }),
+          refreshStats(),
+        ])
+      }
     } catch (error) {
       console.error("Error loading data:", error)
       setLoadError(true)
@@ -1136,8 +1206,8 @@ export default function DashboardPage() {
     document.body.removeChild(link)
   }
 
-  const totalSubscribers = customers.length
-  const activeSubscriptions = customers.filter((c) => c.status === "active").length
+  const totalSubscribers = overview ? Number(overview.total_subscribers) : customers.length
+  const activeSubscriptions = overview ? Number(overview.active_subscriptions) : customers.filter((c) => c.status === "active").length
   const totalAccounts = accounts.length
 
   const currentMonth = new Date().toISOString().slice(0, 7)
@@ -1148,9 +1218,11 @@ export default function DashboardPage() {
   // It is based on created_at, so renewals are not counted as new subscriptions.
   const monthlyNewSubscriptions = currentMonthData?.newSubscriptions || 0
   
-  const monthlyExpired = customers.filter((c) => {
-    return c.status === "expired"
-  }).length
+  const monthlyExpired = overview
+    ? Number(overview.expired_subscriptions)
+    : customers.filter((c) => {
+        return c.status === "expired"
+      }).length
   
   // Get renewals from API data (since renewals table is separate)
   const monthlyRenewalsCount = currentMonthData?.renewals || 0
@@ -1159,9 +1231,11 @@ export default function DashboardPage() {
   // A renewal updates start_date, so new subscriptions must use created_at.
   const isSuperAdmin = currentAdmin?.role === "super_admin"
   const newSubscriptionsRevenue = isSuperAdmin
-    ? customers
-        .filter((c) => c.created_at && c.created_at.startsWith(currentMonth))
-        .reduce((sum, c) => sum + (c.price || 0), 0)
+    ? overview
+      ? Number(overview.new_subscriptions_revenue) || 0
+      : customers
+          .filter((c) => c.created_at && c.created_at.startsWith(currentMonth))
+          .reduce((sum, c) => sum + (c.price || 0), 0)
     : 0
 
   const renewalsRevenue = isSuperAdmin
@@ -1223,8 +1297,12 @@ export default function DashboardPage() {
   })
 
   const activeCustomers = filteredCustomers.filter((c) => c.status !== "expired")
-  const totalSubscriberPages = Math.ceil(activeCustomers.length / pageSize)
-  const paginatedCustomers = activeCustomers.slice((subscriberPage - 1) * pageSize, subscriberPage * pageSize)
+  // Database-side page when available, otherwise the in-browser list
+  const subscribersTotal = rpcAvailable ? customersPage.total : activeCustomers.length
+  const totalSubscriberPages = Math.ceil(subscribersTotal / pageSize)
+  const paginatedCustomers = rpcAvailable
+    ? customersPage.rows
+    : activeCustomers.slice((subscriberPage - 1) * pageSize, subscriberPage * pageSize)
 
   // Reset pagination when search term changes
   useEffect(() => {
@@ -1297,16 +1375,19 @@ export default function DashboardPage() {
     return days >= 0 && days <= 7
   })
 
-  const customersExpiringSoon = customers
-    .filter((customer) => {
-      if (customer.status !== "active") return false
-      const days = getDaysRemaining(customer.end_date)
-      return days >= 0 && days <= 7
-    })
-    .sort((a, b) => {
-      // Sort by days remaining (ascending)
-      return getDaysRemaining(a.end_date) - getDaysRemaining(b.end_date)
-    })
+  const customersExpiringSoon: Customer[] = overview
+    ? (overview.expiring as Customer[])
+    : customers
+        .filter((customer) => {
+          if (customer.status !== "active") return false
+          const days = getDaysRemaining(customer.end_date)
+          return days >= 0 && days <= 7
+        })
+        .sort((a, b) => {
+          // Sort by days remaining (ascending)
+          return getDaysRemaining(a.end_date) - getDaysRemaining(b.end_date)
+        })
+  const expiringTotal = overview ? Number(overview.expiring_total) : customersExpiringSoon.length
 
   const expiredCustomers = customers.filter((c) => c.status === "expired")
 
@@ -1442,13 +1523,13 @@ export default function DashboardPage() {
             </Button>
           </div>
         )}
-        {customersExpiringSoon.length > 0 && (
+        {expiringTotal > 0 && (
           <div className="mb-6 sm:mb-8">
             <Card className="bg-gradient-to-r from-red-50 via-orange-50 to-yellow-50 border-red-300 shadow-xl">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-red-700 text-lg sm:text-xl">
                   <AlertCircle className="h-6 w-6 animate-pulse" />
-                  مشتركون موشكون على الانتهاء ({customersExpiringSoon.length})
+                  مشتركون موشكون على الانتهاء ({expiringTotal})
                 </CardTitle>
                 <p className="text-sm text-red-600 mt-1">المشتركون التالية اشتراكاتهم باقي عليها أقل من 7 أيام</p>
               </CardHeader>
@@ -1514,9 +1595,9 @@ export default function DashboardPage() {
                       </div>
                     )
                   })}
-                  {customersExpiringSoon.length > 10 && (
+                  {expiringTotal > 10 && (
                     <p className="text-center text-sm text-gray-600 py-2 bg-gray-50 rounded-lg">
-                      و {customersExpiringSoon.length - 10} مشتركين آخرين موشكون على الانتهاء
+                      و {expiringTotal - 10} مشتركين آخرين موشكون على الانتهاء
                     </p>
                   )}
                 </div>
@@ -1740,7 +1821,10 @@ export default function DashboardPage() {
                 </div>
               )}
               
-              {globalSearchTerm && globalSearchResults.length === 0 && (
+              {globalSearchTerm && !customersReady && (
+                <p className="text-center text-sm text-slate-500">جارٍ تحميل بيانات البحث، حاول بعد لحظات...</p>
+              )}
+              {globalSearchTerm && customersReady && globalSearchResults.length === 0 && (
                 <div className="text-center py-6">
                   <Search className="h-8 w-8 text-gray-300 mx-auto mb-2" />
                   <p className="text-gray-500 text-sm">لم يتم العثور على نتائج</p>
@@ -1804,6 +1888,16 @@ export default function DashboardPage() {
           </div>
 
           <div className="p-4 sm:p-6">
+            {!customersReady &&
+              (["renewals", "expired", "reports", "customerProfile", "accounts", "expiredAccounts", "productsPrices"].includes(activeTab) ||
+                (activeTab === "customers" && !rpcAvailable)) && (
+                <div className="flex h-48 flex-col items-center justify-center gap-3 text-center">
+                  <div className="size-8 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-700" />
+                  <p className="text-sm text-slate-600">
+                    {loadError ? "تعذر تحميل بيانات المشتركين، استخدم زر إعادة المحاولة أعلاه." : "جارٍ تحميل بيانات المشتركين..."}
+                  </p>
+                </div>
+              )}
             {/* Overview Tab */}
             {activeTab === "overview" && (
               <div className="space-y-6">
@@ -1981,7 +2075,7 @@ export default function DashboardPage() {
             )}
 
             {/* Customers Tab */}
-            {activeTab === "customers" && (
+            {activeTab === "customers" && (rpcAvailable || customersReady) && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">إدارة المشتركين</h2>
@@ -2248,7 +2342,7 @@ export default function DashboardPage() {
             )}
 
             {/* Monthly Renewals Tab */}
-            {activeTab === "renewals" && (
+            {activeTab === "renewals" && customersReady && (
               <div className="space-y-4 sm:space-y-6">
                 <h2 className="text-xl sm:text-2xl font-bold text-gray-800">
                   تجديدات الشهر الحالي ({monthlyRenewals.length})
@@ -2343,7 +2437,7 @@ export default function DashboardPage() {
               </div>
             )}
             
-            {activeTab === "expired" && (
+            {activeTab === "expired" && customersReady && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">الاشتراكات المنتهية</h2>
@@ -2494,11 +2588,11 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {activeTab === "productsPrices" && currentAdmin?.role === "super_admin" && (
+            {activeTab === "productsPrices" && customersReady && currentAdmin?.role === "super_admin" && (
               <ProductsPrices accounts={accounts} customers={customers} supabase={supabase} onSaved={() => refreshAccounts()} />
             )}
 
-            {activeTab === "reports" && (
+            {activeTab === "reports" && customersReady && (
               <DailyReport
                 customers={customers}
                 accounts={accounts}
@@ -2507,7 +2601,7 @@ export default function DashboardPage() {
               />
             )}
 
-            {activeTab === "customerProfile" && (
+            {activeTab === "customerProfile" && customersReady && (
               <CustomerProfile
                 customers={customers}
                 accounts={accounts}
@@ -2518,7 +2612,7 @@ export default function DashboardPage() {
             )}
 
             {/* Accounts Tab */}
-            {activeTab === "accounts" && (
+            {activeTab === "accounts" && customersReady && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">إدارة الحسابات</h2>
@@ -2804,7 +2898,7 @@ export default function DashboardPage() {
             )}
 
             {/* Expired Accounts Tab */}
-            {activeTab === "expiredAccounts" && (
+            {activeTab === "expiredAccounts" && customersReady && (
               <div className="space-y-4 sm:space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-gray-800">الحسابات المنتهية</h2>
