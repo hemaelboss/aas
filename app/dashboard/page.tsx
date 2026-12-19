@@ -84,8 +84,9 @@ type Admin = {
 }
 
 /** Expired = marked expired by hand, or the expiry date has passed. */
-const isAccountExpired = (account: { expiry_date: string | null; manually_expired?: boolean | null }) =>
-  account.manually_expired === true || Boolean(account.expiry_date && new Date(account.expiry_date) < new Date())
+// An account is expired only when it was switched to expired by hand; its expiry date does not decide that
+const isAccountExpired = (account: { expiry_date?: string | null; manually_expired?: boolean | null }) =>
+  account.manually_expired === true
 
 const CUSTOMER_COLUMNS =
   "id,name,email,phone,account_id,start_date,end_date,price,status,auto_notifications,created_at"
@@ -1573,7 +1574,7 @@ export default function DashboardPage() {
     if (!supabase) return
     const question = expired
       ? `تحويل الحساب «${account.name}» إلى منتهي؟`
-      : `إعادة تفعيل الحساب «${account.name}»؟ (سيعود حسب تاريخ الانتهاء)`
+      : `إعادة تفعيل الحساب «${account.name}» ليصبح نشطًا؟`
     if (!confirm(question)) return
     const { error } = await supabase.from("accounts").update({ manually_expired: expired }).eq("id", account.id)
     if (error) {
@@ -2958,12 +2959,8 @@ export default function DashboardPage() {
                                   {formatDate(account.expiry_date)}
                                 </p>
                                 {daysRemaining !== null && (
-                                  <p className={`text-xs ${accountExpired ? "font-bold text-red-600" : isExpiringSoon ? "text-orange-600" : "text-gray-500"}`}>
-                                    {accountExpired
-                                      ? daysRemaining < 0
-                                        ? `منتهي منذ ${Math.abs(daysRemaining)} يوم`
-                                        : "تم تحويله إلى منتهي"
-                                      : `متبقي ${daysRemaining} يوم`}
+                                  <p className={`text-xs ${isExpiringSoon && !accountExpired ? "text-orange-600" : "text-gray-500"}`}>
+                                    {daysRemaining < 0 ? `انتهى التاريخ منذ ${Math.abs(daysRemaining)} يوم` : `متبقي ${daysRemaining} يوم`}
                                   </p>
                                 )}
                               </div>
@@ -3130,16 +3127,13 @@ export default function DashboardPage() {
                               </div>
                             </CardHeader>
                             <CardContent className="space-y-2">
-                              {account.manually_expired && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="w-full border-green-200 text-green-700 hover:bg-green-50"
-                                  onClick={() => void setAccountManuallyExpired(account, false)}
-                                >
-                                  إعادة تفعيل الحساب
-                                </Button>
-                              )}
+                              <Button
+                                size="sm"
+                                className="w-full bg-green-600 hover:bg-green-700 text-white"
+                                onClick={() => void setAccountManuallyExpired(account, false)}
+                              >
+                                تحويل إلى نشط
+                              </Button>
                               {/* Platform */}
                               <div className="flex items-center justify-between text-sm">
                                 <span className="text-gray-600">المنصة:</span>
@@ -3173,8 +3167,7 @@ export default function DashboardPage() {
                                 <div className="flex items-center justify-between text-sm">
                                   <span className="text-gray-600">تاريخ الانتهاء:</span>
                                   <div className="text-left">
-                                    <p className="font-semibold text-xs text-red-700">{formatDate(account.expiry_date)}</p>
-                                    <p className="text-xs text-red-600">{account.manually_expired ? "منتهي (يدويًا)" : "منتهي"}</p>
+                                    <p className="font-semibold text-xs text-gray-700">{formatDate(account.expiry_date)}</p>
                                   </div>
                                 </div>
                               )}
